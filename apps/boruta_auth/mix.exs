@@ -24,7 +24,9 @@ defmodule BorutaAuth.MixProject do
 
   defp deps do
     [
-      {:boruta, git: "https://github.com/malach-it/boruta_auth.git"},
+      {:boruta,
+       git: "https://github.com/malach-it/boruta_auth.git",
+       ref: "f2cbc44065862aef79ab72b486939a9b42476093"},
       {:logger_backends, "~> 1.0"},
       {:logger_file_backend, "~> 0.0.13"},
       {:nebulex, "~> 3.0", override: true},
