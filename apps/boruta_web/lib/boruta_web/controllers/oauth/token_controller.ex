@@ -152,7 +152,7 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => response.code.scope,
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
           "redirect_uri" => response.redirect_uri
@@ -177,12 +177,12 @@ defmodule BorutaWeb.Oauth.TokenController do
       "client_id" => kid,
       "response_type" => response.code.response_type,
       "client_metadata" => "{}",
-      "scope" => response.code.requested_scope,
+      "scope" => next_authorize_scope(response.code, String.split(response.code.response_type)),
       "state" => response.code.state,
       "code" => response.code.value,
       "redirect_uri" => response.redirect_uri,
       "presentation_definition" =>
-        encode_presentation_definition(response.presentation_definition)
+        encode_presentation_definition(response.code.presentation_definition)
     }
 
     redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
@@ -241,12 +241,12 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => response.code.scope,
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
           "redirect_uri" => response.redirect_uri,
           "presentation_definition" =>
-            encode_presentation_definition(response.presentation_definition)
+            encode_presentation_definition(response.code.presentation_definition)
         }
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
@@ -264,6 +264,15 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   defp encode_presentation_definition(presentation_definition),
     do: Jason.encode!(presentation_definition)
+
+  defp next_authorize_scope(%{scope: scope, requested_scope: requested_scope}, ["vp_token" | _]) do
+    [scope, requested_scope]
+    |> Enum.flat_map(&Boruta.Oauth.Scope.split/1)
+    |> Enum.uniq()
+    |> Enum.join(" ")
+  end
+
+  defp next_authorize_scope(%{scope: scope}, _response_types), do: scope
 
   defp emit_direct_post_success(%DirectPostResponse{code: code}) do
     :telemetry.execute(
