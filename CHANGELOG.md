@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- [ssi] SD-JWT verifiable credential support
+- [ssi] wallet-initiated presentation definition management
+- [admin] example wallet-initiated verifiable presentation link
+
+### Changed
+
+- [docs] documentation links and installation instructions are updated
+
+### Fixed
+
+- [auth] verifiable presentation authorization chains forward requested scopes and presentation definitions
+- [gateway] request logs omit query strings and fragments while forwarding the full request target
+- [wallet] credential insertion skips the redundant credential display password prompt
+- [wallet] credential issuance waits for credentials refresh before navigation
+
 ## [0.14.1] - 2026-12-10
 
 - Note wallet id_token format changed. This release may invalidate current machine users, preventing them to authenticate. You may migrate current wallet machine users metadata according to the update of the presented metadata policies.
