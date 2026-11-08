@@ -2,10 +2,11 @@
 
 > Note that 0.X.X releases are reverved for the beta version of the server and may include breaking changes.
 
-## [0.10.6-beta.1] - 2026-07-18
+## [Unreleased]
 
 ### Added
 
+- [gateway] OAuth sessions let browsers access upstream resources through the public client’s implicit grant, with `/__implicit/callback` and `/__implicit/revoke` endpoints.
 - [ssi] SD-JWT verifiable credential support
 - [ssi] wallet-initiated presentation definition management
 - [admin] example wallet-initiated verifiable presentation link
