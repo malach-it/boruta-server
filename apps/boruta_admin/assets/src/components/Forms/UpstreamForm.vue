@@ -84,9 +84,11 @@
               <option value="hybrid_code_id_token">OpenID Connect hybrid (code + ID token)</option>
               <option value="verifiable_presentation">Verifiable presentation</option>
               <option value="wallet_initiated_presentation">Wallet-initiated presentation</option>
+              <option value="verifier_initiated_hybrid_presentation">Verifier-initiated presentation (code exchange)</option>
+              <option value="wallet_initiated_hybrid_presentation">Wallet-initiated presentation (code exchange)</option>
             </select>
           </div>
-          <template v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['authorization_code', 'hybrid_code_id_token'].includes(upstream.oauth_session_flow)">
+          <template v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['authorization_code', 'hybrid_code_id_token', 'verifier_initiated_hybrid_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)">
             <div class="field" :class="{ 'error': upstream.errors?.oauth_session_client_id }">
               <label>OAuth client ID</label>
               <input type="text" v-model="upstream.oauth_session_client_id" required />
@@ -98,10 +100,10 @@
               <p>Register this URI on the client. It must route through this upstream on the gateway.</p>
             </div>
           </template>
-          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['verifiable_presentation', 'wallet_initiated_presentation'].includes(upstream.oauth_session_flow)" :class="{ 'error': upstream.errors?.oauth_session_wallet_uri }">
+          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['verifiable_presentation', 'wallet_initiated_presentation', 'verifier_initiated_hybrid_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)" :class="{ 'error': upstream.errors?.oauth_session_wallet_uri }">
             <label>Wallet URI</label>
             <input type="text" v-model="upstream.oauth_session_wallet_uri" placeholder="https://wallet.example.com/authorize" />
-            <p v-if="upstream.oauth_session_flow === 'wallet_initiated_presentation'">Leave empty to use the issuer’s wallet.</p>
+            <p v-if="['wallet_initiated_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)">Leave empty to use the issuer’s wallet.</p>
             <p v-else>Leave empty to use this gateway’s session callback.</p>
           </div>
           <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'http_basic'">

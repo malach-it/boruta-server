@@ -17,6 +17,8 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
             "implicit",
             "authorization_code",
             "hybrid_code_id_token",
+            "verifier_initiated_hybrid_presentation",
+            "wallet_initiated_hybrid_presentation",
             "verifiable_presentation",
             "wallet_initiated_presentation"
           ]
@@ -87,6 +89,8 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
             "implicit",
             "authorization_code",
             "hybrid_code_id_token",
+            "verifier_initiated_hybrid_presentation",
+            "wallet_initiated_hybrid_presentation",
             "verifiable_presentation",
             "wallet_initiated_presentation"
           ]

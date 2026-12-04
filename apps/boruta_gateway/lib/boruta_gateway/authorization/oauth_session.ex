@@ -10,7 +10,9 @@ defmodule BorutaGateway.Authorization.OauthSession do
   @callback_path "/__implicit/callback"
   @callback_script_path @callback_path <> ".js"
   @hybrid_script_path "/__implicit/hybrid-callback.js"
-  @code_flows ["authorization_code", "hybrid_code_id_token"]
+  @hybrid_presentation_flows GatewaySession.hybrid_presentation_flows()
+  @hybrid_flows GatewaySession.hybrid_flows()
+  @code_flows ["authorization_code" | @hybrid_flows]
 
   defdelegate encode_session(session), to: BorutaAuth.GatewaySession, as: :encode
   defdelegate decode_session(value), to: BorutaAuth.GatewaySession, as: :decode
@@ -142,7 +144,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
       flow = upstream.oauth_session_flow
 
       state =
-        if flow in @code_flows,
+        if flow in ["authorization_code", "hybrid_code_id_token"],
           do: CodeGrant.new_state(),
           else: GatewaySession.new_state(flow)
 
@@ -158,6 +160,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
           target: target,
           origin: origin,
           client_id: client_id,
+          presentation_client_id: authorization_params[:client_id],
           upstream_id: upstream.id,
           relying_party_redirect_uri: callback_uri,
           oauth_session_flow: flow,
@@ -169,7 +172,8 @@ defmodule BorutaGateway.Authorization.OauthSession do
 
       query =
         authorization_params
-        |> Map.merge(%{client_id: client_id, scope: Enum.join(scopes, " "), state: state})
+        |> Map.put_new(:client_id, client_id)
+        |> Map.merge(%{scope: Enum.join(scopes, " "), state: state})
         |> URI.encode_query()
 
       url =
@@ -202,7 +206,8 @@ defmodule BorutaGateway.Authorization.OauthSession do
                 "/__implicit/revoke"
               ] <-
            URI.parse(redirect_uri),
-         {:ok, params, verifier} <- CodeGrant.prepare(client_id, redirect_uri, origin, flow) do
+         {:ok, params, verifier} <- CodeGrant.prepare(client_id, redirect_uri, origin, flow),
+         {:ok, params} <- presentation_request(params, upstream, origin) do
       {:ok, redirect_uri, params, verifier}
     end
   end
@@ -235,6 +240,22 @@ defmodule BorutaGateway.Authorization.OauthSession do
         :error
     end
   end
+
+  defp presentation_request(params, %{oauth_session_flow: flow} = upstream, origin)
+       when flow in @hybrid_presentation_flows do
+    with %{id: client_id} <- Boruta.ClientsAdapter.public!(),
+         {:ok, _callback_uri, presentation_params, nil} <-
+           login_request(%{upstream | oauth_session_flow: presentation_flow(flow)}, nil, origin) do
+      {:ok, Map.merge(presentation_params, %{client_id: client_id, nonce: params.nonce})}
+    end
+  end
+
+  defp presentation_request(params, _upstream, _origin), do: {:ok, params}
+
+  defp presentation_flow("wallet_initiated_hybrid_presentation"),
+    do: "wallet_initiated_presentation"
+
+  defp presentation_flow("verifier_initiated_hybrid_presentation"), do: "verifiable_presentation"
 
   def code_callback_request(header, method, upstream, scheme) do
     with [_, target, _] <- String.split(header, " ", parts: 3) do

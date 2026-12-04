@@ -17,6 +17,7 @@ defmodule BorutaWeb.Oauth.TokenController do
   alias BorutaIdentity.IdentityProviders.Backend
   alias BorutaIdentityWeb.Authenticable
   alias BorutaWeb.OauthView
+  alias BorutaWeb.PresentationAuthorization.Hybrid
   alias BorutaWeb.PresentationServer
 
   def token(%Plug.Conn{} = conn, _params) do
@@ -25,6 +26,20 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   @impl Boruta.Oauth.TokenApplication
   def token_success(conn, %TokenResponse{} = response) do
+    case Hybrid.exchange_claims(conn.secret_key_base, response) do
+      {:ok, response} ->
+        render_token_response(conn, response)
+
+      {:error, :invalid_presentation_claims} ->
+        token_error(put_resp_header(conn, "cache-control", "no-store"), %Error{
+          status: :internal_server_error,
+          error: :server_error,
+          error_description: "Could not issue the presentation ID token."
+        })
+    end
+  end
+
+  defp render_token_response(conn, response) do
     # TODO get grant_type from response
     :telemetry.execute(
       [:authorization, :token, :success],

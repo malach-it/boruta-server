@@ -8,8 +8,8 @@ defmodule BorutaWeb.PresentationAuthorization do
   def bind(conn, response) do
     with true <- implicit?(response.code),
          false <- GatewaySession.wallet_presentation_state?(response.code.state),
-         {:ok, redirect_uri} <- relying_party_redirect_uri(conn, response) do
-      bind_context(conn, response, redirect_uri, response.code.scope)
+         {:ok, redirect_uri, hybrid} <- relying_party_redirect_uri(conn, response) do
+      bind_context(conn, response, redirect_uri, response.code.scope, hybrid)
     else
       _ -> conn
     end
@@ -22,21 +22,21 @@ defmodule BorutaWeb.PresentationAuthorization do
          true <- GatewaySession.wallet_presentation_state?(state),
          %{
            state: ^state,
-           client_id: client_id,
            relying_party_redirect_uri: redirect_uri,
-           oauth_session_flow: "wallet_initiated_presentation",
+           oauth_session_flow: flow,
            scope: scope
-         }
+         } = session
          when is_binary(redirect_uri) and is_binary(scope) <-
            GatewaySession.decode(conn.cookies["boruta_gateway_session"]),
-         true <- client_id == response.client.id do
-      bind_context(conn, response, redirect_uri, scope)
+         {:ok, hybrid} <-
+           bound_gateway_session(session, response, "wallet_initiated_presentation", flow) do
+      bind_context(conn, response, redirect_uri, scope, hybrid)
     else
       _ -> conn
     end
   end
 
-  defp bind_context(conn, response, redirect_uri, scope) do
+  defp bind_context(conn, response, redirect_uri, scope, hybrid) do
     params =
       conn.query_params
       |> Map.take(["resource"])
@@ -49,6 +49,8 @@ defmodule BorutaWeb.PresentationAuthorization do
       })
 
     code = response.code.value
+
+    params = if hybrid, do: Map.put(params, "hybrid", hybrid), else: params
 
     value =
       Plug.Crypto.encrypt(conn.secret_key_base, @salt, %{code: code, params: params},
@@ -73,22 +75,24 @@ defmodule BorutaWeb.PresentationAuthorization do
 
     case value do
       nil ->
-        {:ok, response.code.redirect_uri}
+        if GatewaySession.hybrid_presentation_state?(
+             response.code.state,
+             "verifier_initiated_hybrid_presentation"
+           ),
+           do: :error,
+           else: {:ok, response.code.redirect_uri, nil}
 
       value ->
         case GatewaySession.decode(value) do
           %{
-            state: state,
-            client_id: client_id,
             origin: origin,
             relying_party_redirect_uri: redirect_uri,
-            oauth_session_flow: "verifiable_presentation"
-          }
+            oauth_session_flow: flow
+          } = session
           when is_binary(origin) and is_binary(redirect_uri) ->
-            if state == response.code.state && client_id == response.client.id do
-              {:ok, redirect_uri}
-            else
-              :error
+            with {:ok, hybrid} <-
+                   bound_gateway_session(session, response, "verifiable_presentation", flow) do
+              {:ok, redirect_uri, hybrid}
             end
 
           _ ->
@@ -96,6 +100,40 @@ defmodule BorutaWeb.PresentationAuthorization do
         end
     end
   end
+
+  defp bound_gateway_session(%{state: state} = session, response, legacy_flow, flow)
+       when state == response.code.state do
+    with true <- flow == legacy_flow || hybrid_flow?(legacy_flow, flow),
+         true <- GatewaySession.hybrid_presentation_state?(state, flow) || flow == legacy_flow do
+      if flow == legacy_flow do
+        if session.client_id == response.client.id, do: {:ok, nil}, else: :error
+      else
+        case session do
+          %{
+            presentation_client_id: id,
+            client_id: client_id,
+            nonce: nonce,
+            code_verifier: verifier
+          }
+          when id == response.client.id and is_binary(client_id) and is_binary(nonce) ->
+            {:ok, %{client_id: client_id, nonce: nonce, verifier: verifier}}
+
+          _ ->
+            :error
+        end
+      end
+    else
+      _ -> :error
+    end
+  end
+
+  defp bound_gateway_session(_, _, _, _), do: :error
+
+  defp hybrid_flow?("wallet_initiated_presentation", "wallet_initiated_hybrid_presentation"),
+    do: true
+
+  defp hybrid_flow?("verifiable_presentation", "verifier_initiated_hybrid_presentation"), do: true
+  defp hybrid_flow?(_, _), do: false
 
   defp clear_other_cookies(conn, current_name) do
     conn = fetch_cookies(conn)
@@ -191,13 +229,29 @@ defmodule BorutaWeb.PresentationAuthorization do
   defp complete_locked(conn, code, params, id_token) do
     with %Oauth.Token{} = token <- Boruta.CodesAdapter.get_by(value: code),
          :ok <- Oauth.Token.ensure_valid(token),
-         true <- implicit?(token) && token.client.id == params["client_id"],
+         true <-
+           implicit?(token) && token.client.id == params["client_id"] &&
+             (is_nil(params["hybrid"]) || token.state == params["state"]),
          %Oauth.ResourceOwner{} = owner <- token.resource_owner,
          true <- owner.sub == token.sub,
          {:ok, _revoked} <- Boruta.CodesAdapter.revoke(token) do
       issue_token(conn, token, owner, params, id_token)
     else
       _ -> {:error, :invalid_presentation}
+    end
+  end
+
+  defp issue_token(conn, code, owner, %{"hybrid" => hybrid} = params, id_token) do
+    with {:ok, response} <-
+           BorutaWeb.PresentationAuthorization.Hybrid.issue(
+             conn.secret_key_base,
+             code,
+             owner,
+             params,
+             hybrid,
+             id_token
+           ) do
+      authorize_success(conn, response)
     end
   end
 

@@ -173,6 +173,97 @@ defmodule BorutaGateway.BrowserSessionTest do
     end
   end
 
+  for {flow, response_type} <- [
+        {"verifier_initiated_hybrid_presentation", "vp_token"},
+        {"wallet_initiated_hybrid_presentation", "id_token vp_token"}
+      ] do
+    @hybrid_presentation_flow flow
+    @presentation_response_type response_type
+    test "#{flow} initiates presentation with a separate code exchange client" do
+      alias Boruta.Ecto.{Admin, ClientStore}
+      alias BorutaAuth.GatewaySession
+      alias BorutaGateway.Authorization
+      alias BorutaGateway.Upstreams.Upstream
+
+      previous = ClientStore.get_public()
+      {:ok, presentation_client} = Admin.create_client(%{})
+      ClientStore.put_public(Boruta.ClientsAdapter.get_client(presentation_client.id))
+
+      on_exit(fn ->
+        case previous do
+          {:ok, client} -> ClientStore.put_public(client)
+          _ -> ClientStore.invalidate_public()
+        end
+      end)
+
+      redirect_uri = "https://example.com/private/callback"
+
+      {:ok, exchange_client} =
+        Admin.create_client(%{
+          redirect_uris: [redirect_uri],
+          supported_grant_types: ["authorization_code"],
+          pkce: true
+        })
+
+      upstream = %Upstream{
+        id: Ecto.UUID.generate(),
+        authorize: true,
+        authorization_type: "oauth_session",
+        oauth_session_flow: @hybrid_presentation_flow,
+        oauth_session_client_id: exchange_client.id,
+        oauth_session_redirect_uri: redirect_uri,
+        required_scopes: %{"GET" => ["employee"]}
+      }
+
+      header = "GET /private?view=full HTTP/1.1\r\nHost: example.com\r\n"
+
+      assert {:browser_response, "HTTP/1.1 302" <> _ = login} =
+               Authorization.authorize(header, "GET", upstream, "https")
+
+      [_, location] = Regex.run(~r/Location: ([^\r\n]+)/, login)
+      [_, cookie] = Regex.run(~r/boruta_gateway_session=([^;]+)/, login)
+      params = URI.decode_query(URI.parse(location).query)
+      assert params["client_id"] == presentation_client.id
+      assert params["response_type"] == @presentation_response_type
+      assert params["scope"] == "employee"
+      refute Map.has_key?(params, "code_challenge")
+      assert GatewaySession.hybrid_presentation_state?(params["state"], @hybrid_presentation_flow)
+
+      session = BrowserSession.decode_session(cookie)
+      assert session.client_id == exchange_client.id
+      assert session.presentation_client_id == presentation_client.id
+      assert session.relying_party_redirect_uri == redirect_uri
+      assert session.nonce == params["nonce"]
+      assert is_binary(session.code_verifier)
+
+      verifier = session.code_verifier
+      nonce = session.nonce
+
+      assert {:ok, code} =
+               Boruta.CodesAdapter.create(%{
+                 client: Boruta.ClientsAdapter.get_client(exchange_client.id),
+                 redirect_uri: redirect_uri,
+                 state: session.state,
+                 nonce: nonce,
+                 scope: "employee",
+                 response_type: "code",
+                 code_challenge:
+                   Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false),
+                 code_challenge_method: "S256",
+                 sub: Ecto.UUID.generate(),
+                 authorization_details: []
+               })
+
+      query = URI.encode_query(%{code: code.value, state: session.state})
+
+      callback =
+        "GET /private/callback?#{query} HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{cookie}\r\n"
+
+      assert {:ok, {:oauth_code_callback, "/private?view=full", ^verifier, ^nonce}} =
+               Authorization.authorize(callback, "GET", upstream, "https")
+    end
+  end
+
   test "unprotected endpoints do not initiate login" do
     assert {:ok, nil} =
              BorutaGateway.Authorization.authorize(

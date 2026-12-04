@@ -247,7 +247,12 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
       assert json_response(invalid, 422)["errors"]["oauth_session_wallet_uri"]
     end
 
-    for flow <- ["authorization_code", "hybrid_code_id_token"] do
+    for flow <- [
+          "authorization_code",
+          "hybrid_code_id_token",
+          "verifier_initiated_hybrid_presentation",
+          "wallet_initiated_hybrid_presentation"
+        ] do
       @upstream_code_flow flow
       @tag authorized: ["upstreams:manage:all"]
       test "saves the upstream #{flow} settings", %{conn: conn, upstream: upstream} do

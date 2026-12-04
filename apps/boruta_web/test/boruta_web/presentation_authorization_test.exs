@@ -490,6 +490,141 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
     assert :error = Presentation.context(other, "other")
   end
 
+  for flow <- ["verifier_initiated_hybrid_presentation", "wallet_initiated_hybrid_presentation"] do
+    @hybrid_flow flow
+    @tag :private_scope
+    test "#{flow} returns credential claims bound to a redeemable OAuth code", ctx do
+      flow = @hybrid_flow
+      wallet? = flow == "wallet_initiated_hybrid_presentation"
+      state = BorutaAuth.GatewaySession.new_state(flow)
+      redirect_uri = "https://gateway.example/app/callback"
+      conn = %{ctx.conn | secret_key_base: BorutaWeb.Endpoint.config(:secret_key_base)}
+
+      {:ok, client} =
+        Boruta.Ecto.Admin.create_client(%{
+          redirect_uris: [redirect_uri],
+          supported_grant_types: ["authorization_code"],
+          confidential: wallet?,
+          pkce: not wallet?
+        })
+
+      presenter = BorutaAuth.Repo.get!(Boruta.Ecto.Client, ctx.code.client_id)
+
+      initial_attrs = [
+        client: presenter,
+        type: "code",
+        state: state,
+        sub: ctx.code.sub,
+        redirect_uri: ctx.code.redirect_uri,
+        scope: ctx.code.scope
+      ]
+
+      initial =
+        if wallet? do
+          insert(
+            :token,
+            initial_attrs ++ [response_type: "id_token vp_token", id_token: "wallet-id-token"]
+          )
+        end
+
+      presentation =
+        insert(
+          :token,
+          initial_attrs ++ [response_type: "vp_token", previous_code: initial && initial.value]
+        )
+
+      response = %{
+        ctx.response
+        | code: Boruta.CodesAdapter.get_by(value: (initial || presentation).value)
+      }
+
+      code = Boruta.CodesAdapter.get_by(value: presentation.value)
+      verifier = if wallet?, do: nil, else: String.duplicate("v", 43)
+      nonce = "gateway-nonce"
+
+      session =
+        gateway_session(ctx, %{
+          client_id: client.id,
+          presentation_client_id: presenter.id,
+          state: state,
+          scope: code.scope,
+          relying_party_redirect_uri: redirect_uri,
+          oauth_session_flow: flow,
+          code_verifier: verifier,
+          nonce: nonce
+        })
+
+      initiation = Plug.Test.put_req_cookie(conn, "boruta_gateway_session", session)
+
+      bound =
+        if wallet?,
+          do: Presentation.bind_wallet_initiated(initiation, response),
+          else: Presentation.bind(initiation, response)
+
+      cookie = Presentation.cookie_name(response.code.value)
+      browser = Plug.Test.put_req_cookie(conn, cookie, bound.resp_cookies[cookie].value)
+      assert {:ok, params} = Presentation.context(browser, response.code.value)
+      credentials = [%{"department" => "Engineering"}]
+      assert {:ok, id_token} = Oauth.IdToken.sign_presentation(code, credentials)
+
+      result =
+        if wallet? do
+          Presentation.complete_wallet(conn, initial.value, code.value, params, id_token)
+        else
+          Presentation.complete(conn, code.value, params, id_token)
+        end
+
+      assert {:ok, url} = result
+      assert %URI{path: "/app/callback", query: query, fragment: nil} = URI.parse(url)
+      assert %{"code" => value} = URI.decode_query(query)
+      assert URI.decode_query(query) == %{"state" => state, "code" => value}
+
+      exchange = %{
+        "grant_type" => "authorization_code",
+        "client_id" => client.id,
+        "redirect_uri" => redirect_uri,
+        "code" => value
+      }
+
+      {request, exchange} =
+        if wallet? do
+          basic_auth = Base.encode64("#{client.id}:#{client.secret}")
+          {put_req_header(build_conn(), "authorization", "Basic #{basic_auth}"), exchange}
+        else
+          {build_conn(), Map.put(exchange, "code_verifier", verifier)}
+        end
+
+      assert %{"access_token" => token_value, "id_token" => jwt} =
+               request |> post("/oauth/token", exchange) |> json_response(200)
+
+      assert {:ok, access_token} = AccessToken.authorize(value: token_value)
+
+      assert MapSet.new(Oauth.Scope.split(access_token.scope)) ==
+               MapSet.new(["openid", code.scope])
+
+      oauth_client = Boruta.ClientsAdapter.get_client(client.id)
+      audience = oauth_client.id
+      sub = code.sub
+      hash = Oauth.Client.Crypto.hash(token_value, oauth_client)
+      key = JOSE.JWK.from_pem(oauth_client.public_key)
+
+      assert {true,
+              %JOSE.JWT{
+                fields: %{
+                  "aud" => ^audience,
+                  "sub" => ^sub,
+                  "nonce" => ^nonce,
+                  "at_hash" => ^hash,
+                  "presented_credentials" => ^credentials
+                }
+              }, _} =
+               JOSE.JWT.verify_strict(key, [oauth_client.id_token_signature_alg], jwt)
+
+      assert %{"error" => "invalid_grant"} =
+               request |> post("/oauth/token", exchange) |> json_response(400)
+    end
+  end
+
   test "credential offers do not set the presentation cookie", ctx do
     response = Map.update!(ctx.response, :code, &%{&1 | response_type: "pre-authorized_code"})
     assert Presentation.bind(ctx.conn, response).resp_cookies == %{}

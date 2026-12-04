@@ -142,6 +142,8 @@ defmodule BorutaGateway.Upstreams.Upstream do
       "implicit",
       "authorization_code",
       "hybrid_code_id_token",
+      "verifier_initiated_hybrid_presentation",
+      "wallet_initiated_hybrid_presentation",
       "verifiable_presentation",
       "wallet_initiated_presentation"
     ])
@@ -195,7 +197,9 @@ defmodule BorutaGateway.Upstreams.Upstream do
     if get_field(changeset, :authorization_type) == "oauth_session" &&
          get_field(changeset, :oauth_session_flow) in [
            "authorization_code",
-           "hybrid_code_id_token"
+           "hybrid_code_id_token",
+           "verifier_initiated_hybrid_presentation",
+           "wallet_initiated_hybrid_presentation"
          ] do
       validate_required(changeset, [:oauth_session_client_id, :oauth_session_redirect_uri])
     else

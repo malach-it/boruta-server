@@ -3,8 +3,11 @@ defmodule BorutaGateway.Authorization.OauthSession.CodeGrant do
 
   alias Boruta.Oauth
   alias Boruta.Oauth.Client
+  alias BorutaAuth.GatewaySession
 
   @state_prefix "gateway-code."
+  @hybrid_flows GatewaySession.hybrid_flows()
+  @presentation_flows GatewaySession.hybrid_presentation_flows()
 
   def new_state, do: @state_prefix <> random_value()
 
@@ -13,6 +16,7 @@ defmodule BorutaGateway.Authorization.OauthSession.CodeGrant do
 
   def response_type("hybrid_code_id_token"), do: "code id_token"
   def response_type("authorization_code"), do: "code"
+  def response_type(flow) when flow in @presentation_flows, do: "code"
 
   def prepare(client_id, redirect_uri, origin, flow) do
     with true <- same_origin?(redirect_uri, origin),
@@ -24,8 +28,11 @@ defmodule BorutaGateway.Authorization.OauthSession.CodeGrant do
         Map.merge(pkce_params, %{response_type: response_type(flow), redirect_uri: redirect_uri})
 
       params =
+        if flow in @hybrid_flows, do: Map.put(params, :nonce, random_value()), else: params
+
+      params =
         if flow == "hybrid_code_id_token",
-          do: Map.merge(params, %{nonce: random_value(), response_mode: "fragment"}),
+          do: Map.put(params, :response_mode, "fragment"),
           else: params
 
       {:ok, params, verifier}
