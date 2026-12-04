@@ -326,16 +326,146 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
     assert Enum.count(results, &match?({:error, _}, &1)) == 1
   end
 
-  test "SSE sends the implicit callback instead of the intermediate authorization URL", ctx do
-    send(self(), {:authenticated, "https://issuer.example/oauth/authorize?code=intermediate"})
+  test "SSE respects the machine user's same-device response mode", ctx do
+    code = insert(:token, type: "code", response_type: "id_token vp_token")
+    machine = %{metadata: %{"response_mode" => %{"value" => "direct_post"}}}
+    send(self(), {:authenticated, "https://issuer.example/oauth/authorize", machine})
+    on_exit(fn -> BorutaWeb.PresentationServer.cancel_presentation(code.value) end)
+
+    conn = AuthorizeController.authenticated?(ctx.conn, %{"code" => code.value})
+
+    assert response(conn, 200) ==
+             "event: message\ndata: wallet requested a same device authorization\n\n"
+  end
+
+  test "SSE sends the ID token in the implicit callback fragment", ctx do
+    id_token = "signed.presentation.token"
+
+    send(
+      self(),
+      {:authenticated, "https://issuer.example/oauth/authorize?code=intermediate", id_token}
+    )
 
     conn =
       AuthorizeController.authenticated?(ctx.browser, %{"code" => ctx.code.value})
 
-    assert response(conn, 200) =~
-             "event: authenticated\ndata: https://gateway.example/__implicit/callback#"
+    assert ["event: authenticated", "data: " <> url] =
+             conn |> response(200) |> String.split("\n", trim: true)
+
+    uri = URI.parse(url)
+    assert uri.host == "gateway.example"
+    assert uri.path == "/__implicit/callback"
+    assert uri.query == nil
+
+    assert %{
+             "access_token" => access_token,
+             "id_token" => ^id_token,
+             "state" => "gateway-state",
+             "token_type" => "bearer"
+           } = URI.decode_query(uri.fragment)
+
+    assert {:ok, _token} = AccessToken.authorize(value: access_token)
 
     BorutaWeb.PresentationServer.cancel_presentation(ctx.code.value)
+  end
+
+  @tag :wallet
+  @tag :private_scope
+  test "wallet completion requires the linked presentation and keeps the original gateway callback",
+       ctx do
+    state = BorutaAuth.GatewaySession.new_state("wallet_initiated_presentation")
+    client = BorutaAuth.Repo.get!(Boruta.Ecto.Client, ctx.code.client_id)
+
+    initial =
+      insert(:token,
+        client: client,
+        type: "code",
+        response_type: "id_token vp_token",
+        id_token: "wallet-id-token",
+        state: state,
+        sub: ctx.code.sub,
+        redirect_uri: ctx.code.redirect_uri
+      )
+
+    response = %{ctx.response | code: Boruta.CodesAdapter.get_by(value: initial.value)}
+
+    gateway_cookie =
+      gateway_session(ctx, %{
+        state: state,
+        scope: ctx.code.scope,
+        oauth_session_flow: "wallet_initiated_presentation"
+      })
+
+    bound =
+      ctx.conn
+      |> Plug.Test.put_req_cookie("boruta_gateway_session", gateway_cookie)
+      |> Presentation.bind_wallet_initiated(response)
+
+    cookie_name = Presentation.cookie_name(initial.value)
+
+    browser =
+      Plug.Test.put_req_cookie(ctx.conn, cookie_name, bound.resp_cookies[cookie_name].value)
+
+    assert {:ok, params} = Presentation.context(browser, initial.value)
+    assert :error = Presentation.context(ctx.conn, initial.value)
+    assert params["scope"] == ctx.code.scope
+
+    attrs = [
+      client: client,
+      type: "code",
+      response_type: "vp_token",
+      previous_code: initial.value,
+      state: state,
+      sub: ctx.code.sub,
+      redirect_uri: ctx.code.redirect_uri,
+      scope: ctx.code.scope
+    ]
+
+    insufficient = insert(:token, Keyword.put(attrs, :scope, ""))
+    other_holder = insert(:token, Keyword.put(attrs, :sub, "did:key:other"))
+    unlinked = insert(:token, Keyword.delete(attrs, :previous_code))
+
+    for rejected <- [insufficient, other_holder, unlinked] do
+      assert {:error, :invalid_presentation} =
+               Presentation.complete_wallet(
+                 ctx.conn,
+                 initial.value,
+                 rejected.value,
+                 params,
+                 "signed-id-token"
+               )
+    end
+
+    presentation = insert(:token, attrs)
+    id_token = "signed.presentation.token"
+    send(self(), {:wallet_completed, presentation.value, id_token})
+
+    conn = AuthorizeController.authenticated?(browser, %{"code" => initial.value})
+
+    assert ["event: authenticated", "data: " <> url] =
+             conn |> response(200) |> String.split("\n", trim: true)
+
+    uri = URI.parse(url)
+    assert uri.host == "gateway.example"
+    assert uri.path == "/__implicit/callback"
+
+    assert %{"id_token" => ^id_token, "state" => ^state, "access_token" => access_token} =
+             URI.decode_query(uri.fragment)
+
+    assert {:ok, token} = AccessToken.authorize(value: access_token)
+    assert token.scope == ctx.code.scope
+    assert token.previous_code == presentation.value
+
+    assert {:error, :invalid_presentation} =
+             Presentation.complete_wallet(
+               ctx.conn,
+               initial.value,
+               presentation.value,
+               params,
+               id_token
+             )
+
+    BorutaWeb.PresentationServer.cancel_presentation(initial.value)
   end
 
   test "expired and code-mismatched cookies are rejected", ctx do

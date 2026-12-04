@@ -193,6 +193,8 @@ defmodule BorutaWeb.Integration.DirectPostTest do
       code: code,
       vp_token: vp_token
     } do
+      assert :ok = BorutaWeb.PresentationServer.start_presentation(code.value)
+
       test_pid = self()
       handler_id = {__MODULE__, test_pid}
 
@@ -239,6 +241,13 @@ defmodule BorutaWeb.Integration.DirectPostTest do
       assert redirected_to(conn) =~ ~r/#{code.redirect_uri}/
       assert redirected_to(conn) =~ ~r/code=#{code.value}/
       assert redirected_to(conn) =~ ~r/state=#{code.state}/
+
+      callback_uri = redirected_to(conn)
+      assert_receive {:authenticated, ^callback_uri, id_token}
+
+      assert {:ok,
+              %{"presented_credentials" => [%{"vc" => %{"type" => ["VerifiableAttestation"]}}]}} =
+               Joken.peek_claims(id_token)
 
       assert_received {
         [:authorization, :direct_post, :success],

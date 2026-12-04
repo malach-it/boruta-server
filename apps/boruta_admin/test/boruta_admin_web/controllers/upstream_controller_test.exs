@@ -217,7 +217,7 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
     test "saves and reloads the OAuth session flow", %{conn: conn, upstream: upstream} do
       path = Routes.admin_upstream_path(conn, :update, upstream)
 
-      for flow <- ["implicit", "verifiable_presentation"] do
+      for flow <- ["implicit", "verifiable_presentation", "wallet_initiated_presentation"] do
         updated =
           put(conn, path,
             upstream: %{authorization_type: "oauth_session", oauth_session_flow: flow}

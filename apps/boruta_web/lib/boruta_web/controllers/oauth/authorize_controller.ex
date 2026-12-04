@@ -27,6 +27,7 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
   alias Boruta.Openid.CredentialOfferResponse
   alias Boruta.Openid.SiopV2Response
   alias Boruta.Openid.VerifiablePresentationResponse
+  alias BorutaAuth.GatewaySession
   alias BorutaIdentity.Accounts
   alias BorutaIdentity.Accounts.Deliveries
   alias BorutaIdentity.Accounts.Sessions
@@ -110,23 +111,37 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
     result =
       receive do
-        {:authenticated, redirect_uri, machine_user} ->
-          cond do
-            preferred_response_mode(machine_user) == "direct_post" ->
-              chunk(conn, "event: message\ndata: wallet requested a same device authorization\n\n")
+        {:wallet_completed, presentation_code, id_token} when is_map(context) ->
+          result =
+            BorutaWeb.PresentationAuthorization.complete_wallet(
+              conn,
+              code,
+              presentation_code,
+              context,
+              id_token
+            )
 
-            context ->
-              case BorutaWeb.PresentationAuthorization.complete(conn, code, context) do
-                {:ok, url} ->
-                  chunk(conn, "event: authenticated\ndata: #{url}\n\n")
+          presentation_event(conn, result)
 
-                {:error, _} ->
-                  chunk(conn, "event: message\ndata: Presentation authorization failed.\n\n")
-              end
+        {:authenticated, redirect_uri, machine_user} when is_map(machine_user) ->
+          case preferred_response_mode(machine_user) do
+            "direct_post" ->
+              chunk(
+                conn,
+                "event: message\ndata: wallet requested a same device authorization\n\n"
+              )
 
-            true ->
-              chunk(conn, "event: authenticated\ndata: #{redirect_uri}\n\n")
+            _ ->
+              presentation_event(conn, {:ok, redirect_uri})
           end
+
+        {:authenticated, redirect_uri, id_token} ->
+          result =
+            if context,
+              do: BorutaWeb.PresentationAuthorization.complete(conn, code, context, id_token),
+              else: {:ok, redirect_uri}
+
+          presentation_event(conn, result)
 
         {:message, message} ->
           chunk(conn, "event: message\ndata: #{message}\n\n")
@@ -141,6 +156,12 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
       {:error, _} -> conn
     end
   end
+
+  defp presentation_event(conn, {:ok, url}),
+    do: chunk(conn, "event: authenticated\ndata: #{url}\n\n")
+
+  defp presentation_event(conn, {:error, _reason}),
+    do: chunk(conn, "event: message\ndata: Presentation authorization failed.\n\n")
 
   def public_client?(conn) do
     if public_client_request?(conn) do
@@ -586,96 +607,36 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     |> redirect(external: AuthorizeResponse.redirect_to_url(response))
   end
 
-  def authorize_success(
-        %Plug.Conn{} = conn,
-        %SiopV2Response{} = response
-      ) do
-    response_mode = preferred_response_mode(conn.assigns[:current_user]) || response.response_mode
-    emit_code_authorize_success_event(response.code, response_mode)
+  def authorize_success(%Plug.Conn{} = conn, %SiopV2Response{} = response) do
+    wallet_initiated = GatewaySession.wallet_presentation_state?(response.code.state)
 
-    case response_mode do
-      "direct_post" ->
+    cond do
+      wallet_initiated && response.code.previous_code ->
+        message = "No presentation definition was supplied."
+        PresentationServer.message(response.code.previous_code, message)
+        send_resp(conn, 400, message)
+
+      wallet_initiated || presentation_response_mode(conn, response) == "post" ->
         conn
-        |> redirect(
-          external:
-            SiopV2Response.redirect_to_deeplink(response, fn code ->
-              uri = URI.parse(Boruta.Config.issuer())
+        |> BorutaWeb.PresentationAuthorization.bind_wallet_initiated(response)
+        |> render_presentation(%{response | response_mode: "post"})
 
-              %{uri | path: Routes.token_path(conn, :direct_post, code)}
-              |> URI.to_string()
-            end)
-        )
-
-      "post" ->
-        {:ok, idp} = Accounts.Utils.client_identity_provider(response.client.id)
-
-        template =
-          IdentityProviders.get_identity_provider_template!(idp.id, :cross_device_presentation)
-
-        conn
-        |> put_layout(false)
-        |> put_view(TemplateView)
-        |> render("template.html",
-          template: template,
-          assigns: %{
-            resource_owner: response.code.resource_owner,
-            presentation_deeplink:
-              SiopV2Response.redirect_to_deeplink(response, fn code ->
-                uri = URI.parse(Boruta.Config.issuer())
-
-                %{uri | path: Routes.token_path(conn, :direct_post, code)}
-                |> URI.to_string()
-              end),
-            code: response.code.value
-          }
-        )
+      true ->
+        redirect_to_presentation(conn, response)
     end
   end
 
-  def authorize_success(
-        %Plug.Conn{} = conn,
-        %VerifiablePresentationResponse{} = response
-      ) do
-    response_mode = preferred_response_mode(conn.assigns[:current_user]) || response.response_mode
-    emit_code_authorize_success_event(response.code, response_mode)
+  def authorize_success(%Plug.Conn{} = conn, %VerifiablePresentationResponse{} = response) do
+    wallet_continuation =
+      GatewaySession.wallet_presentation_state?(response.code.state) &&
+        response.code.previous_code
 
-    case response_mode do
-      "direct_post" ->
-        conn
-        |> redirect(
-          external:
-            VerifiablePresentationResponse.redirect_to_deeplink(response, fn code ->
-              uri = URI.parse(Boruta.Config.issuer())
-
-              %{uri | path: Routes.token_path(conn, :direct_post, code)}
-              |> URI.to_string()
-            end)
-        )
-
-      "post" ->
-        {:ok, idp} = Accounts.Utils.client_identity_provider(response.client.id)
-
-        template =
-          IdentityProviders.get_identity_provider_template!(idp.id, :cross_device_presentation)
-
-        conn
-        |> BorutaWeb.PresentationAuthorization.bind(response)
-        |> put_layout(false)
-        |> put_view(TemplateView)
-        |> render("template.html",
-          template: template,
-          assigns: %{
-            resource_owner: response.code.resource_owner,
-            presentation_deeplink:
-              VerifiablePresentationResponse.redirect_to_deeplink(response, fn code ->
-                uri = URI.parse(Boruta.Config.issuer())
-
-                %{uri | path: Routes.token_path(conn, :direct_post, code)}
-                |> URI.to_string()
-              end),
-            code: response.code.value
-          }
-        )
+    if wallet_continuation || presentation_response_mode(conn, response) == "direct_post" do
+      redirect_to_presentation(conn, response)
+    else
+      conn
+      |> BorutaWeb.PresentationAuthorization.bind(response)
+      |> render_presentation(%{response | response_mode: "post"})
     end
   end
 
@@ -829,6 +790,51 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     |> put_status(status)
 
     raise %BorutaWeb.AuthorizeError{message: error_description, plug_status: status}
+  end
+
+  defp presentation_response_mode(conn, response) do
+    preferred_response_mode(conn.assigns[:current_user]) || response.response_mode
+  end
+
+  defp redirect_to_presentation(conn, %module{} = response) do
+    emit_code_authorize_success_event(response.code, "direct_post")
+
+    redirect(conn,
+      external:
+        module.redirect_to_deeplink(%{response | response_mode: "direct_post"}, fn code ->
+          uri = URI.parse(Boruta.Config.issuer())
+
+          %{uri | path: Routes.token_path(conn, :direct_post, code)}
+          |> URI.to_string()
+        end)
+    )
+  end
+
+  defp render_presentation(conn, %module{} = response) do
+    {:ok, idp} = Accounts.Utils.client_identity_provider(response.client.id)
+
+    template =
+      IdentityProviders.get_identity_provider_template!(idp.id, :cross_device_presentation)
+
+    emit_code_authorize_success_event(response.code, response.response_mode)
+
+    conn
+    |> put_layout(false)
+    |> put_view(TemplateView)
+    |> render("template.html",
+      template: template,
+      assigns: %{
+        resource_owner: response.code.resource_owner,
+        presentation_deeplink:
+          module.redirect_to_deeplink(response, fn code ->
+            uri = URI.parse(Boruta.Config.issuer())
+
+            %{uri | path: Routes.token_path(conn, :direct_post, code)}
+            |> URI.to_string()
+          end),
+        code: response.code.value
+      }
+    )
   end
 
   defp delete_authentication_sessions(conn) do

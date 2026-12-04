@@ -11,7 +11,7 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
         "oauth_session_wallet_uri" => %{"type" => ["string", "null"]},
         "oauth_session_flow" => %{
           "type" => "string",
-          "enum" => ["implicit", "verifiable_presentation"]
+          "enum" => ["implicit", "verifiable_presentation", "wallet_initiated_presentation"]
         },
         "forward_basic_auth_token" => %{"type" => "boolean"},
         "authorization_type" => %{
@@ -73,7 +73,7 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
         "oauth_session_wallet_uri" => %{"type" => ["string", "null"]},
         "oauth_session_flow" => %{
           "type" => "string",
-          "enum" => ["implicit", "verifiable_presentation"]
+          "enum" => ["implicit", "verifiable_presentation", "wallet_initiated_presentation"]
         },
         "authorize" => %{"type" => "boolean"},
         "forward_basic_auth_token" => %{"type" => "boolean"},
