@@ -7,6 +7,7 @@ const allGrantTypes = [
   'client_credentials',
   'agent_credentials',
   'password',
+  'code_chain',
   'authorization_code',
   'agent_code',
   'refresh_token',
@@ -30,6 +31,8 @@ const signaturesAdapters = [
 
 const defaults = {
   errors: null,
+  loading: false,
+  confidential: true,
   key_pair_id: null,
   key_pair_type: { type: 'rsa', modulus_size: '2048', exponent_size: '65537' },
   signatures_adapter: 'Elixir.Boruta.Internal.Signatures',
@@ -137,8 +140,14 @@ class Client {
 
   async save () {
     this.errors = null
+    this.loading = true
 
-    await this.validate()
+    try {
+      await this.validate()
+    } catch (error) {
+      this.loading = false
+      throw error
+    }
 
     // TODO trigger validate
     let response
@@ -164,6 +173,7 @@ class Client {
         this.errors = errors
         throw errors
       })
+      .finally(() => { this.loading = false })
   }
 
   async regenerateDid () {

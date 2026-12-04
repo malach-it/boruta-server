@@ -2,11 +2,13 @@ defmodule BorutaAdminWeb.UserControllerTest do
   use BorutaAdminWeb.ConnCase
 
   import BorutaIdentity.AccountsFixtures
-  import BorutaIdentity.Factory
+  import BorutaAdmin.IdentityFactory
 
   alias Boruta.Ecto.Admin
+  alias Boruta.Oauth.Authorization.AccessToken
   alias BorutaIdentity.Accounts.Internal
   alias BorutaIdentity.Accounts.User
+  alias BorutaIdentity.Accounts.UserAuthorizedScope
   alias BorutaIdentity.Repo
 
   setup %{conn: conn} do
@@ -54,6 +56,18 @@ defmodule BorutaAdminWeb.UserControllerTest do
                "resource" => ["you are unauthorized to access this resource."]
              }
            }
+  end
+
+  @tag user_authorized: ["users:manage:all"]
+  test "rejects an existing bearer token after its user is blocked", %{conn: conn} do
+    ["Bearer " <> value] = get_req_header(conn, "authorization")
+    token = Boruta.AccessTokensAdapter.get_by(value: value)
+    user = Repo.get!(User, token.sub)
+    user |> User.changeset(%{blocked: true}) |> Repo.update!()
+
+    assert conn
+           |> get(Routes.admin_user_path(conn, :index))
+           |> json_response(401)
   end
 
   describe "with bad scope" do
@@ -106,6 +120,66 @@ defmodule BorutaAdminWeb.UserControllerTest do
     test "lists all users", %{conn: conn} do
       conn = get(conn, Routes.admin_user_path(conn, :index))
       assert json_response(conn, 200)["data"] == []
+    end
+  end
+
+  describe "show user" do
+    @tag authorized: ["users:manage:all"]
+    test "renders the domain user's DID", %{conn: conn} do
+      did = "did:key:domain"
+      user = user_fixture()
+
+      user
+      |> Ecto.Changeset.change(did: did)
+      |> Repo.update!()
+
+      Internal.User
+      |> Repo.get!(user.uid)
+      |> Ecto.Changeset.change(did: "did:key:internal")
+      |> Repo.update!()
+
+      conn = get(conn, Routes.admin_user_path(conn, :show, user))
+
+      assert %{"did" => ^did} = data = json_response(conn, 200)["data"]
+      refute Map.has_key?(data, "account_type")
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "renders the last login timestamp", %{conn: conn} do
+      last_login_at = DateTime.utc_now() |> DateTime.truncate(:second)
+      user = insert(:user, last_login_at: last_login_at)
+
+      conn = get(conn, Routes.admin_user_path(conn, :show, user))
+
+      assert %{"last_login_at" => rendered_last_login_at} = json_response(conn, 200)["data"]
+      assert {:ok, rendered_last_login_at, 0} = DateTime.from_iso8601(rendered_last_login_at)
+      assert DateTime.compare(rendered_last_login_at, last_login_at) == :eq
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "lists user consents", %{conn: conn} do
+      user = insert(:user)
+      other_user = insert(:user)
+
+      consent =
+        insert(:consent, user_id: user.id, client_id: "did:example:client", scopes: ["openid"])
+
+      insert(:consent, user_id: other_user.id, scopes: ["profile"])
+
+      conn = get(conn, Routes.admin_user_path(conn, :show, user))
+
+      assert [
+               %{
+                 "id" => id,
+                 "client_id" => "did:example:client",
+                 "scopes" => ["openid"],
+                 "updated_at" => updated_at
+               }
+             ] =
+               json_response(conn, 200)["data"]["consents"]
+
+      assert id == consent.id
+      assert is_binary(updated_at)
     end
   end
 
@@ -166,6 +240,40 @@ defmodule BorutaAdminWeb.UserControllerTest do
         })
 
       assert %{"id" => _id, "username" => ^email} = json_response(conn, 200)["data"]
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "creates a user with a custom uid", %{conn: conn} do
+      uid = SecureRandom.uuid()
+
+      conn =
+        post(conn, Routes.admin_user_path(conn, :create), %{
+          "backend_id" => insert(:backend).id,
+          "user" => %{
+            "uid" => uid,
+            "username" => unique_user_email(),
+            "password" => valid_user_password()
+          }
+        })
+
+      assert %{"uid" => ^uid} = json_response(conn, 200)["data"]
+      assert %Internal.User{id: ^uid} = Repo.get!(Internal.User, uid)
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "autogenerates user uid when custom uid is blank", %{conn: conn} do
+      conn =
+        post(conn, Routes.admin_user_path(conn, :create), %{
+          "backend_id" => insert(:backend).id,
+          "user" => %{
+            "uid" => "",
+            "username" => unique_user_email(),
+            "password" => valid_user_password()
+          }
+        })
+
+      assert %{"uid" => uid} = json_response(conn, 200)["data"]
+      assert %Internal.User{id: ^uid} = Repo.get!(Internal.User, uid)
     end
 
     @tag authorized: ["users:manage:all"]
@@ -393,6 +501,31 @@ defmodule BorutaAdminWeb.UserControllerTest do
     end
 
     @tag authorized: ["users:manage:all"]
+    test "updates the internal user's DID", %{conn: conn, user: user} do
+      did = "did:key:updated"
+
+      conn = put(conn, Routes.admin_user_path(conn, :update, user), user: %{"did" => did})
+
+      assert %{"did" => ^did} = json_response(conn, 200)["data"]
+      assert %Internal.User{did: ^did} = Repo.get!(Internal.User, user.uid)
+      assert %User{did: ^did} = Repo.get!(User, user.id)
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "clears the internal user's DID", %{conn: conn, user: user} do
+      Internal.User
+      |> Repo.get!(user.uid)
+      |> Ecto.Changeset.change(did: "did:key:existing")
+      |> Repo.update!()
+
+      conn = put(conn, Routes.admin_user_path(conn, :update, user), user: %{"did" => ""})
+
+      assert %{"did" => nil} = json_response(conn, 200)["data"]
+      assert %Internal.User{did: nil} = Repo.get!(Internal.User, user.uid)
+      assert %User{did: nil} = Repo.get!(User, user.id)
+    end
+
+    @tag authorized: ["users:manage:all"]
     test "renders an error when bad request", %{
       conn: conn,
       user: user
@@ -433,9 +566,17 @@ defmodule BorutaAdminWeb.UserControllerTest do
     @tag authorized: ["users:manage:all"]
     test "updates user with group", %{
       conn: conn,
-      user: %User{id: id} = user
+      user: %User{id: id} = user,
+      existing_scope: scope
     } do
       group = "group1 group2"
+      metadata = %{"existing" => %{"value" => "preserved"}}
+
+      user
+      |> Ecto.Changeset.change(metadata: metadata)
+      |> Repo.update!()
+
+      Repo.insert!(%UserAuthorizedScope{user_id: id, scope_id: scope.id})
 
       conn =
         put(conn, Routes.admin_user_path(conn, :update, user),
@@ -444,8 +585,36 @@ defmodule BorutaAdminWeb.UserControllerTest do
           }
         )
 
-      assert %{"id" => ^id, "group" => ^group} = json_response(conn, 200)["data"]
-      assert %User{group: ^group} = Repo.get!(User, id)
+      scope_id = scope.id
+
+      assert %{
+               "id" => ^id,
+               "group" => ^group,
+               "metadata" => ^metadata,
+               "authorized_scopes" => [%{"id" => ^scope_id}]
+             } = json_response(conn, 200)["data"]
+
+      assert %User{group: ^group, metadata: ^metadata} = Repo.get!(User, id)
+    end
+
+    @tag authorized: ["users:manage:all"]
+    test "updates user with blocked", %{
+      conn: conn,
+      user: %User{id: id} = user
+    } do
+      access = BorutaAdmin.Factory.insert(:token, sub: id, type: "access_token")
+      assert {:ok, _} = AccessToken.authorize(value: access.value)
+
+      conn =
+        put(conn, Routes.admin_user_path(conn, :update, user),
+          user: %{
+            "blocked" => true
+          }
+        )
+
+      assert %{"id" => ^id, "blocked" => true} = json_response(conn, 200)["data"]
+      assert %User{blocked: true} = Repo.get!(User, id)
+      assert {:error, _} = AccessToken.authorize(value: access.value)
     end
 
     @tag authorized: ["users:manage:all"]

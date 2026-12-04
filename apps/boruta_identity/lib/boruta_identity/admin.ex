@@ -5,10 +5,16 @@ defmodule BorutaIdentity.Admin do
 
   import Ecto.Query
 
+  alias Boruta.AccessTokensAdapter
+  alias Boruta.AgentTokensAdapter
+  alias Boruta.CodesAdapter
   alias Boruta.Ecto.Admin
+  alias Boruta.Ecto.Token
+  alias BorutaIdentity.Accounts.Internal
   alias BorutaIdentity.Accounts.User
   alias BorutaIdentity.Accounts.UserAuthorizedScope
   alias BorutaIdentity.Accounts.UserRole
+  alias BorutaIdentity.Accounts.UserToken
   alias BorutaIdentity.IdentityProviders.Backend
   alias BorutaIdentity.Organizations.OrganizationUser
   alias BorutaIdentity.Repo
@@ -17,8 +23,11 @@ defmodule BorutaIdentity.Admin do
   @type user_params ::
           %{
             optional(:username) => String.t(),
+            optional(:uid) => String.t(),
+            optional(:did) => String.t(),
             optional(:password) => String.t(),
             optional(:group) => String.t(),
+            optional(:blocked) => boolean(),
             optional(:metadata) => map(),
             optional(:roles) => list(map()),
             optional(:authorized_scopes) => list(map()),
@@ -56,10 +65,18 @@ defmodule BorutaIdentity.Admin do
   @spec search_users(query :: String.t(), params :: map()) :: Scrivener.Page.t()
   @spec search_users(query :: String.t()) :: Scrivener.Page.t()
   def search_users(query, params \\ %{}) do
-    from(u in User,
-      where: fragment("username % ?", ^query),
-      order_by: fragment("word_similarity(username, ?) DESC", ^query)
-    )
+    case Ecto.UUID.cast(query) do
+      {:ok, identifier} ->
+        from(u in User,
+          where: u.id == ^identifier or u.uid == ^identifier
+        )
+
+      _ ->
+        from(u in User,
+          where: fragment("username % ?", ^query),
+          order_by: fragment("word_similarity(username, ?) DESC", ^query)
+        )
+    end
     |> user_preloads()
     |> Repo.paginate(params)
   end
@@ -78,16 +95,31 @@ defmodule BorutaIdentity.Admin do
   """
   @spec get_user(id :: Ecto.UUID.t()) :: user :: User.t() | nil
   def get_user(id) do
-    Repo.one(
-      from(u in User,
-        left_join: as in assoc(u, :authorized_scopes),
-        left_join: r in assoc(u, :roles),
-        left_join: o in assoc(u, :organizations),
-        join: b in assoc(u, :backend),
-        preload: [authorized_scopes: as, roles: r, backend: b, organizations: o],
-        where: u.id == ^id
-      )
-    )
+    case Ecto.UUID.cast(id) do
+      {:ok, user_id} ->
+        Repo.one(
+          from(u in User,
+            left_join: as in assoc(u, :authorized_scopes),
+            left_join: r in assoc(u, :roles),
+            left_join: o in assoc(u, :organizations),
+            left_join: b in assoc(u, :backend),
+            preload: [authorized_scopes: as, roles: r, organizations: o, backend: b],
+            where: u.id == ^user_id
+          )
+        )
+
+      _ ->
+        Repo.one(
+          from(u in User,
+            left_join: as in assoc(u, :authorized_scopes),
+            left_join: r in assoc(u, :roles),
+            left_join: o in assoc(u, :organizations),
+            left_join: b in assoc(u, :backend),
+            preload: [authorized_scopes: as, roles: r, organizations: o, backend: b],
+            where: u.username == ^id
+          )
+        )
+    end
   end
 
   use BorutaIdentity.PostUserCreationHook
@@ -102,6 +134,7 @@ defmodule BorutaIdentity.Admin do
              :create_user,
              [backend, params]
            ),
+         {:ok, user} <- update_user_blocked(user, params),
          {:ok, user} <- update_user_authorized_scopes(user, params[:authorized_scopes] || []),
          {:ok, user} <- update_user_organizations(user, params[:organizations] || []),
          {:ok, user} <- update_user_roles(user, params[:roles] || []) do
@@ -123,8 +156,10 @@ defmodule BorutaIdentity.Admin do
 
   @type import_users_opts :: %{
           optional(:username_header) => String.t(),
+          optional(:did_header) => String.t(),
           optional(:password_header) => String.t(),
-          optional(:hash_password) => boolean()
+          optional(:hash_password) => boolean(),
+          optional(:metadata_headers) => [String.t()]
         }
 
   @spec import_users(backend :: Backend.t(), csv_path :: String.t(), opts :: import_users_opts()) ::
@@ -135,6 +170,7 @@ defmodule BorutaIdentity.Admin do
         %{
           username_header: "username",
           password_header: "password",
+          did_header: "did",
           hash_password: false
         },
         opts
@@ -151,17 +187,19 @@ defmodule BorutaIdentity.Admin do
         password_index =
           Enum.find_index(headers, fn header -> header == opts[:password_header] end)
 
-        metadata_headers = Enum.map(opts[:metadata_headers] || [], fn metadata_header ->
-          [origin, target] = String.split(metadata_header, ">")
+        metadata_headers =
+          Enum.map(opts[:metadata_headers] || [], fn metadata_header ->
+            [origin, target] = String.split(metadata_header, ">")
 
-          header_index = Enum.find_index(headers, fn header -> header == origin end)
-          {target, header_index}
-        end)
-        |> Enum.into(%{})
+            header_index = Enum.find_index(headers, fn header -> header == origin end)
+            {target, header_index}
+          end)
+          |> Enum.into(%{})
 
         %{
           username: {"username", username_index},
           password: {"password", password_index},
+          did: Enum.find_index(headers, &(&1 == opts[:did_header])),
           metadata: metadata_headers
         }
       end)
@@ -169,29 +207,28 @@ defmodule BorutaIdentity.Admin do
     File.stream!(csv_path)
     |> CSV.parse_stream(skip_headers: true)
     |> Stream.map(fn row ->
+      metadata =
+        Map.new(headers[:metadata], fn {attribute, index} ->
+          {attribute,
+           %{
+             "value" => Enum.at(row, index),
+             "status" => "valid",
+             "display" => ["status", "origin"],
+             "origin" => "import - #{:os.system_time(:second)}"
+           }}
+        end)
+
+      params = %{
+        username: headers[:username] && Enum.at(row, elem(headers[:username], 1)),
+        metadata: metadata,
+        did: if(is_integer(headers[:did]), do: Enum.at(row, headers[:did]), else: nil)
+      }
+
+      password = headers[:password] && Enum.at(row, elem(headers[:password], 1))
+
       case opts[:hash_password] do
-        true ->
-          create_params = %{
-            username: headers[:username] && Enum.at(row, elem(headers[:username], 1)),
-            password: headers[:password] && Enum.at(row, elem(headers[:password], 1))
-          } |> Map.put(:metadata, Enum.map(headers[:metadata], fn header ->
-            {elem(header, 0), %{
-              "value" => Enum.at(row, elem(header, 1)),
-              "status" => "valid",
-              "display" => ["status", "origin"],
-              "origin" => "import - #{:os.system_time(:second)}"
-            }}
-          end) |> Enum.into(%{}))
-
-          create_user(backend, create_params)
-
-        _ ->
-          create_params = %{
-            username: headers[:username] && Enum.at(row, elem(headers[:username], 1)),
-            hashed_password: headers[:password] && Enum.at(row, elem(headers[:password], 1))
-          }
-
-          create_raw_user(backend, create_params)
+        true -> create_user(backend, Map.put(params, :password, password))
+        _ -> create_raw_user(backend, Map.put(params, :hashed_password, password))
       end
     end)
     |> Stream.with_index(1)
@@ -304,26 +341,126 @@ defmodule BorutaIdentity.Admin do
     end
   end
 
+  defp update_user_blocked(user, %{blocked: blocked}) do
+    user
+    |> User.changeset(%{blocked: blocked})
+    |> Repo.update()
+  end
+
+  defp update_user_blocked(user, _params), do: {:ok, user}
+
   @spec update_user(user :: User.t(), user_params :: user_params()) ::
           {:ok, user :: User.t()} | {:error, Ecto.Changeset.t()}
   def update_user(user, user_params) do
     with {:ok, user} <-
-           user
-           |> User.changeset(user_params)
-           |> Repo.update(),
+           update_user_and_revoke_access(user, user_params),
          {:ok, user} <-
-           update_user_authorized_scopes(
-             user,
-             user_params[:authorized_scopes] || user.authorized_scopes
-           ),
+           maybe_update_user_authorized_scopes(user, user_params),
          {:ok, user} <-
-           update_user_organizations(
-             user,
-             user_params[:organizations] || user.organizations
-           ) do
-      update_user_roles(user, user_params[:roles] || user.roles)
+           maybe_update_user_organizations(user, user_params),
+         {:ok, user} <- maybe_update_user_roles(user, user_params) do
+      maybe_update_user_did(user, user_params)
     end
   end
+
+  defp maybe_update_user_did(%User{account_type: "internal", uid: uid} = user, %{did: did}) do
+    case Repo.get(Internal.User, uid) do
+      %Internal.User{} = internal_user ->
+        Ecto.Multi.new()
+        |> Ecto.Multi.update(:user, User.changeset(user, %{did: did}))
+        |> Ecto.Multi.update(
+          :internal_user,
+          Internal.User.did_changeset(internal_user, %{did: did})
+        )
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{user: user}} -> {:ok, user}
+          {:error, _operation, changeset, _changes} -> {:error, changeset}
+        end
+
+      nil ->
+        {:error,
+         Ecto.Changeset.change(%Internal.User{})
+         |> Ecto.Changeset.add_error(:did, "internal user not found")}
+    end
+  end
+
+  defp maybe_update_user_did(user, _params), do: {:ok, user}
+
+  defp update_user_and_revoke_access(user, %{blocked: true} = user_params) do
+    with {:ok, updated_user} <- user |> user_changeset(user_params) |> Repo.update(),
+         :ok <- revoke_user_access(user.id) do
+      {:ok, updated_user}
+    end
+  end
+
+  defp update_user_and_revoke_access(user, user_params) do
+    user |> user_changeset(user_params) |> Repo.update()
+  end
+
+  defp user_changeset(%User{account_type: "internal"} = user, params),
+    do: User.changeset(user, Map.delete(params, :did))
+
+  defp user_changeset(user, params), do: User.changeset(user, params)
+
+  defp revoke_user_access(user_id) do
+    Repo.delete_all(from(t in UserToken, where: t.user_id == ^user_id))
+
+    BorutaAuth.Repo.all(
+      from(t in Token,
+        where:
+          t.sub == ^user_id and
+            t.type in ["access_token", "agent_token", "code", "preauthorized_code"],
+        select: {t.id, t.type, t.value}
+      )
+    )
+    |> Enum.reduce_while(:ok, fn {id, type, value}, _acc ->
+      case revoke_user_token(type, value) do
+        :ok ->
+          Boruta.Config.cache_backend().delete({Boruta.Oauth.Token, :id, id})
+          {:cont, :ok}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp revoke_user_token("access_token", value),
+    do: revoke_access_token(AccessTokensAdapter, value)
+
+  defp revoke_user_token("agent_token", value), do: revoke_access_token(AgentTokensAdapter, value)
+
+  defp revoke_user_token(type, value) when type in ["code", "preauthorized_code"] do
+    revoke_access_token(CodesAdapter, value)
+  end
+
+  defp revoke_access_token(adapter, value) do
+    with %Boruta.Oauth.Token{} = token <- adapter.get_by(value: value),
+         {:ok, _} <- adapter.revoke(token) do
+      :ok
+    else
+      nil -> {:error, :token_not_found}
+      error -> error
+    end
+  end
+
+  defp maybe_update_user_authorized_scopes(user, %{authorized_scopes: scopes})
+       when is_list(scopes),
+       do: update_user_authorized_scopes(user, scopes)
+
+  defp maybe_update_user_authorized_scopes(user, _user_params), do: {:ok, user}
+
+  defp maybe_update_user_organizations(user, %{organizations: organizations})
+       when is_list(organizations),
+       do: update_user_organizations(user, organizations)
+
+  defp maybe_update_user_organizations(user, _user_params), do: {:ok, user}
+
+  defp maybe_update_user_roles(user, %{roles: roles}) when is_list(roles),
+    do: update_user_roles(user, roles)
+
+  defp maybe_update_user_roles(user, _user_params), do: {:ok, user}
 
   @spec delete_user(user_id :: Ecto.UUID.t()) ::
           {:ok, user :: User.t()}
@@ -338,7 +475,11 @@ defmodule BorutaIdentity.Admin do
       user ->
         # TODO delete both provider and domain users in a transaction
         # TODO manage identity federated users
-        with :ok <- apply(Backend.implementation(user.backend, user.account_type), :delete_user, [user.uid]) do
+        with :ok <- revoke_user_access(user.id),
+             :ok <-
+               apply(Backend.implementation(user.backend, user.account_type), :delete_user, [
+                 user.uid
+               ]) do
           Repo.delete(user)
         end
     end

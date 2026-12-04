@@ -7,6 +7,7 @@
         <a id="authentication" @click="openTab" class="item">Authentication</a>
         <a id="security" @click="openTab" class="item">Security</a>
         <a id="grant-types" @click="openTab" class="item">Grant types</a>
+        <a v-if="$slots.activity" id="activity" @click="openTab" class="item">Activity</a>
       </div>
       <div ref="general-configuration" data-tab="general-configuration" class="ui bottom attached active tab segment">
         <div class="field" :class="{ 'error': client.errors?.name }">
@@ -56,7 +57,7 @@
               <i v-on:click="deleteRedirectUri(redirectUri)" class="close icon"></i>
             </div>
           </div>
-          <a v-on:click.prevent="addRedirectUri()" class="ui blue fluid button">Add a redirect uri</a>
+          <a v-on:click.prevent="addRedirectUri()" class="ui tertiary fluid button">Add a redirect uri</a>
         </div>
         <div class="field" :class="{ 'error': client.errors?.response_mode }">
           <label>Response mode</label>
@@ -90,7 +91,7 @@
             </div>
           </div>
         </div>
-        <div class="field" v-if="client.token_endpoint_jwt_auth_alg.match(/RS/)">
+        <div class="field" v-if="client.token_endpoint_jwt_auth_alg.match(/(ES|RS)/)">
           <label>Client JWT authentication public key (pem)</label>
           <textarea v-model="client.jwt_public_key" placeholder="Your public key here"></textarea>
         </div>
@@ -140,7 +141,7 @@
             <label>Client public key</label>
             <pre>{{ clientPublicKey }}</pre>
           </div>
-          <button type="button" class="ui fluid orange button" :disabled="keyPairTypeChanged" @click="regenerateKeyPair()" v-if="client.isPersisted">Regenerate client key pair</button>
+          <button type="button" class="ui fluid secondary button" :disabled="keyPairTypeChanged" @click="regenerateKeyPair()" v-if="client.isPersisted">Regenerate client key pair</button>
         </div>
         <div class="ui segment" v-if="client.signatures_adapter == 'Elixir.Boruta.Internal.Signatures'">
           <h4>Key type</h4>
@@ -178,9 +179,9 @@
             <label>Client public key</label>
             <pre>{{ clientPublicKey }}</pre>
           </div>
-          <button type="button" class="ui fluid orange button" :disabled="keyPairTypeChanged" @click="regenerateKeyPair()" v-if="client.isPersisted">Regenerate client key pair</button>
+          <button type="button" class="ui fluid secondary button" :disabled="keyPairTypeChanged" @click="regenerateKeyPair()" v-if="client.isPersisted">Regenerate client key pair</button>
           <hr />
-          <a class="ui fluid orange button" @click="regenerateDid()" v-if="client.isPersisted">Regenerate client did</a>
+          <a class="ui fluid secondary button" @click="regenerateDid()" v-if="client.isPersisted">Regenerate client did</a>
         </div>
         <h3>Token signatures</h3>
         <div class="ui segment">
@@ -251,7 +252,7 @@
                 <i @click="deleteTrustedHost(trustedHost)" class="close icon"></i>
               </div>
             </div>
-            <a @click.prevent="addTrustedHost()" class="ui blue fluid button">Add a trusted host</a>
+            <a @click.prevent="addTrustedHost()" class="ui tertiary fluid button">Add a trusted host</a>
           </div>
         </div>
         <div class="ui authorization segment">
@@ -296,8 +297,11 @@
           </div>
         </div>
       </div>
-      <div class="actions">
-        <button class="ui violet button" type="submit">{{ action }}</button>
+      <div v-if="$slots.activity" ref="activity" data-tab="activity" class="ui bottom attached tab segment">
+        <slot v-if="activeTab === 'activity'" name="activity" />
+      </div>
+      <div class="actions" v-if="activeTab !== 'activity'">
+        <button class="ui primary button" :class="{ loading: client.loading }" :disabled="client.loading" type="submit">{{ action }}</button>
       </div>
     </form>
   </div>
@@ -315,6 +319,7 @@ import TextEditor from './TextEditor.vue'
 export default {
   name: 'client-form',
   props: ['client', 'action'],
+  emits: ['submit', 'back'],
   components: {
     ScopesField,
     IdentityProviderField,
@@ -323,6 +328,7 @@ export default {
   },
   data() {
     return {
+      activeTab: 'general-configuration',
       keyPairTypes: Client.keyPairTypes,
       signaturesAdapters: Client.signaturesAdapters,
       keyPairs: [],
@@ -392,6 +398,7 @@ export default {
     },
     openTab (e) {
       const tab = e.target.id
+      this.activeTab = tab
       Array.from(this.$refs.tabularMenu.getElementsByClassName('item')).forEach(e => {
         if (e.id == tab) {
           e.classList.add('active')

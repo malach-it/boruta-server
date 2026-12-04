@@ -35,6 +35,9 @@ defmodule BorutaGateway.Upstreams.Upstream do
           strip_uri: boolean(),
           authorize: boolean(),
           authorization_type: String.t(),
+          oauth_session_flow: String.t(),
+          oauth_session_wallet_uri: String.t() | nil,
+          forward_basic_auth_token: boolean(),
           error_content_type: String.t() | nil,
           forbidden_response: String.t() | nil,
           unauthorized_response: String.t() | nil,
@@ -45,6 +48,8 @@ defmodule BorutaGateway.Upstreams.Upstream do
           rate_limit_penality: integer(),
           rate_limit_timeout: integer(),
           rate_limit_memory_length: integer(),
+          noise_cancelling_enabled: boolean(),
+          noise_cancelling_model: binary() | nil,
           inserted_at: DateTime.t(),
           updated_at: DateTime.t()
         }
@@ -62,6 +67,9 @@ defmodule BorutaGateway.Upstreams.Upstream do
     field(:strip_uri, :boolean, default: false)
     field(:authorize, :boolean, default: false)
     field(:authorization_type, :string, default: "oauth_bearer")
+    field(:oauth_session_flow, :string, default: "verifiable_presentation")
+    field(:oauth_session_wallet_uri, :string)
+    field(:forward_basic_auth_token, :boolean, default: false)
     field(:error_content_type, :string, default: "application/json")
     field(:forbidden_response, :string)
     field(:unauthorized_response, :string)
@@ -76,6 +84,9 @@ defmodule BorutaGateway.Upstreams.Upstream do
     field(:rate_limit_penality, :integer, default: 500)
     field(:rate_limit_timeout, :integer, default: 5_000)
     field(:rate_limit_memory_length, :integer, default: 50)
+    field(:noise_cancelling_enabled, :boolean, default: false)
+    field(:noise_cancelling_model, :binary)
+    field(:openapi_spec, :string, virtual: true)
 
     timestamps()
   end
@@ -88,6 +99,7 @@ defmodule BorutaGateway.Upstreams.Upstream do
   @doc false
   def changeset(upstream, attrs) do
     upstream
+    |> cast_creation_id(attrs)
     |> cast(attrs, [
       :node_name,
       :virtual_host,
@@ -98,6 +110,9 @@ defmodule BorutaGateway.Upstreams.Upstream do
       :strip_uri,
       :authorize,
       :authorization_type,
+      :oauth_session_flow,
+      :oauth_session_wallet_uri,
+      :forward_basic_auth_token,
       :required_scopes,
       :error_content_type,
       :forwarded_token_signature_alg,
@@ -108,18 +123,29 @@ defmodule BorutaGateway.Upstreams.Upstream do
       :rate_limit_time_unit,
       :rate_limit_penality,
       :rate_limit_timeout,
-      :rate_limit_memory_length
+      :rate_limit_memory_length,
+      :noise_cancelling_enabled,
+      :openapi_spec
     ])
     |> cast(attrs, [:forbidden_response, :unauthorized_response], empty_values: [])
     |> validate_required([:scheme, :host, :port])
     |> validate_inclusion(:scheme, ["http", "https"])
-    |> validate_inclusion(:authorization_type, ["oauth_bearer", "http_basic"])
+    |> validate_inclusion(:authorization_type, ["oauth_bearer", "oauth_session", "http_basic"])
+    |> validate_required([:oauth_session_flow])
+    |> validate_inclusion(:oauth_session_flow, ["implicit", "verifiable_presentation"])
+    |> validate_change(:oauth_session_wallet_uri, fn field, uri ->
+      case Boruta.Oauth.Authorization.Resource.validate(uri) do
+        :ok -> []
+        _ -> [{field, "must be an absolute URI without a fragment"}]
+      end
+    end)
     |> validate_mtls_configuration()
     |> validate_inclusion(:rate_limit_count, 1..100_000)
     |> validate_inclusion(:rate_limit_time_unit, ["millisecond", "second", "minute"])
     |> validate_inclusion(:rate_limit_penality, 0..600_000)
     |> validate_inclusion(:rate_limit_timeout, 0..600_000)
     |> validate_inclusion(:rate_limit_memory_length, 1..10_000)
+    |> configure_noise_cancelling()
     |> unique_constraint([:node_name, :virtual_host, :host, :port, :uris],
       name: :upstreams_node_name_host_port_uris_index
     )
@@ -128,6 +154,64 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> validate_uris()
     |> validate_required_scopes_format()
   end
+
+  # Bootstrap imports may supply an ID, but updates must retain the identity
+  # of the record selected by the caller.
+  defp cast_creation_id(%__MODULE__{id: nil} = upstream, attrs) do
+    upstream
+    |> cast(attrs, [:id])
+    |> validate_change(:id, fn :id, id ->
+      case Ecto.UUID.cast(id) do
+        {:ok, _uuid} -> []
+        :error -> [id: "is invalid"]
+      end
+    end)
+  end
+
+  defp cast_creation_id(upstream, _attrs), do: change(upstream)
+
+  defp configure_noise_cancelling(%Ecto.Changeset{valid?: false} = changeset), do: changeset
+
+  defp configure_noise_cancelling(changeset) do
+    changeset =
+      case fetch_change(changeset, :openapi_spec) do
+        {:ok, spec} -> train_noise_cancelling_model(changeset, spec)
+        :error -> changeset
+      end
+
+    if changeset.valid? && get_field(changeset, :noise_cancelling_enabled) &&
+         is_nil(get_field(changeset, :noise_cancelling_model)) do
+      add_error(changeset, :openapi_spec, "must be uploaded when noise cancelling is enabled")
+    else
+      changeset
+    end
+  end
+
+  defp train_noise_cancelling_model(changeset, spec) do
+    with {:ok, document} <- decode_openapi(spec),
+         %{"paths" => paths} when is_map(paths) <- document,
+         {:ok, model} <- BorutaGateway.PhiNoise.train(Jason.encode!(document)) do
+      put_change(changeset, :noise_cancelling_model, BorutaGateway.PhiNoise.export(model))
+    else
+      _ -> add_error(changeset, :openapi_spec, "must be a valid OpenAPI JSON or YAML document")
+    end
+  rescue
+    error ->
+      add_error(
+        changeset,
+        :openapi_spec,
+        "could not train noise model: #{Exception.message(error)}"
+      )
+  end
+
+  defp decode_openapi(spec) when is_binary(spec) do
+    case Jason.decode(spec) do
+      {:ok, document} -> {:ok, document}
+      {:error, _error} -> YamlElixir.read_from_string(spec)
+    end
+  end
+
+  defp decode_openapi(_spec), do: {:error, :invalid_openapi}
 
   defp validate_uris(
          %Ecto.Changeset{

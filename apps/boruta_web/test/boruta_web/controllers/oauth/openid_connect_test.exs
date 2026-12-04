@@ -1,7 +1,7 @@
 defmodule BorutaWeb.Integration.OpenidConnectTest do
   use BorutaWeb.ConnCase, async: false
 
-  import Boruta.Factory
+  import BorutaWeb.Factory
   import BorutaIdentity.AccountsFixtures
 
   alias Boruta.ClientsAdapter
@@ -13,15 +13,19 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
 
   describe "OpenID Connect flows" do
     setup %{conn: conn} do
+      redirect_uri = "http://redirect.uri"
       public_client = Admin.get_client!(ClientsAdapter.public!().id)
 
       {:ok, _client} =
-        Admin.update_client(public_client, %{supported_grant_types: Oauth.Client.grant_types()})
+        Admin.update_client(public_client, %{
+          confidential: false,
+          redirect_uris: [redirect_uri],
+          supported_grant_types: Oauth.Client.grant_types()
+        })
 
       ClientStore.invalidate_public()
 
       resource_owner = user_fixture()
-      redirect_uri = "http://redirect.uri"
       client = insert(:client, redirect_uris: [redirect_uri])
       scope = insert(:scope, public: true)
 
@@ -117,7 +121,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
       assert redirected_to(conn) =~ ~r/error=login_required/
     end
 
-    test "authorizes with prompt=none with anonymous client (verifiable presentation - wallet)",
+    test "starts anonymous vp_token authentication with prompt=none without granting access",
          %{
            conn: conn,
            redirect_uri: redirect_uri
@@ -136,12 +140,15 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
           })
         )
 
-      assert redirected_to(conn) =~ ~r/request=/
-
-      assert redirected_to(conn) =~
-               ~r/redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fopenid%2Fdirect_post%2F/
-
       assert redirected_to(conn) =~ ~r/#{redirect_uri}/
+      query = conn |> redirected_to() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      assert query["request"]
+      assert query["response_type"] == "id_token"
+      assert query["redirect_uri"] =~ "/openid/direct_post/"
+      refute Map.has_key?(query, "access_token")
+      refute Map.has_key?(query, "code")
+      refute Map.has_key?(query, "error")
+      assert conn.assigns[:current_user] == nil
     end
 
     test "authorizes with prompt=none with anonymous client (siopv2 - wallet)", %{
@@ -215,6 +222,8 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
       resource_owner: resource_owner,
       redirect_uri: redirect_uri
     } do
+      grant_openid_consent(resource_owner, client)
+
       request_param =
         Authenticable.request_param(
           get(
@@ -232,7 +241,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
 
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, client.id)
         |> init_test_session(session_chosen: true, preauthorizations: %{request_param => true})
 
       conn =
@@ -265,7 +274,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
     } do
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, client.id)
         |> init_test_session(session_chosen: true)
 
       conn =
@@ -293,7 +302,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
     } do
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, client.id)
 
       conn =
         get(
@@ -318,7 +327,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
     } do
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, "did:key:test")
 
       conn =
         get(
@@ -343,6 +352,8 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
       resource_owner: resource_owner,
       redirect_uri: redirect_uri
     } do
+      grant_openid_consent(resource_owner, client)
+
       request_param =
         Authenticable.request_param(
           get(
@@ -360,7 +371,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
 
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, client.id)
         |> init_test_session(preauthorizations: %{request_param => true})
 
       conn =
@@ -391,6 +402,8 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
       resource_owner: resource_owner,
       redirect_uri: redirect_uri
     } do
+      grant_openid_consent(resource_owner, client)
+
       request_param =
         Authenticable.request_param(
           get(
@@ -408,7 +421,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
 
       conn =
         conn
-        |> log_in(resource_owner)
+        |> log_in_for_client(resource_owner, client.id)
         |> init_test_session(preauthorizations: %{request_param => true})
 
       conn =
@@ -433,6 +446,21 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
                  url
                )
     end
+  end
+
+  defp grant_openid_consent(user, client) do
+    identity_provider = BorutaWeb.IdentityFactory.insert(:identity_provider, consentable: true)
+
+    BorutaWeb.IdentityFactory.insert(:client_identity_provider,
+      client_id: client.id,
+      identity_provider: identity_provider
+    )
+
+    BorutaWeb.IdentityFactory.insert(:consent,
+      user_id: user.id,
+      client_id: client.id,
+      scopes: ["openid"]
+    )
   end
 
   describe "jwks endpoints" do
@@ -487,7 +515,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
 
   describe "discovery 1.0" do
     test "returns required keys", %{conn: conn} do
-      BorutaIdentity.Factory.insert(:backend,
+      BorutaWeb.IdentityFactory.insert(:backend,
         verifiable_credentials: [
           %{
             "display" => %{
@@ -507,7 +535,7 @@ defmodule BorutaWeb.Integration.OpenidConnectTest do
         ]
       )
 
-      Boruta.Factory.insert(:scope, name: "well_known")
+      BorutaWeb.Factory.insert(:scope, name: "well_known")
 
       conn = get(conn, Routes.openid_path(conn, :well_known))
 

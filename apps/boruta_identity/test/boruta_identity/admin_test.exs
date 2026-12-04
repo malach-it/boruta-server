@@ -4,10 +4,12 @@ defmodule BorutaIdentity.AdminTest do
   import BorutaIdentity.AccountsFixtures
   import BorutaIdentity.Factory
 
+  alias Boruta.Oauth.Authorization.AccessToken
   alias BorutaIdentity.Accounts.Internal
   alias BorutaIdentity.Accounts.LdapError
   alias BorutaIdentity.Accounts.User
   alias BorutaIdentity.Accounts.UserAuthorizedScope
+  alias BorutaIdentity.Accounts.UserToken
   alias BorutaIdentity.Admin
   alias BorutaIdentity.Repo
 
@@ -78,7 +80,7 @@ defmodule BorutaIdentity.AdminTest do
              }
     end
 
-    test "returns user search" do
+    test "returns user search with fulltext search (username)" do
       _other = insert(:user) |> Repo.preload(:authorized_scopes)
 
       user =
@@ -86,6 +88,30 @@ defmodule BorutaIdentity.AdminTest do
         |> Repo.preload([:authorized_scopes, :roles, :organizations])
 
       assert Admin.search_users("match") == %Scrivener.Page{
+               entries: [user],
+               page_number: 1,
+               page_size: 12,
+               total_entries: 1,
+               total_pages: 1
+             }
+    end
+
+    test "returns user search with an identifier (id, uuid)" do
+      _other = insert(:user) |> Repo.preload(:authorized_scopes)
+
+      user =
+        insert(:user, username: "match", uid: SecureRandom.uuid())
+        |> Repo.preload([:authorized_scopes, :roles, :organizations])
+
+      assert Admin.search_users(user.id) == %Scrivener.Page{
+               entries: [user],
+               page_number: 1,
+               page_size: 12,
+               total_entries: 1,
+               total_pages: 1
+             }
+
+      assert Admin.search_users(user.uid) == %Scrivener.Page{
                entries: [user],
                page_number: 1,
                page_size: 12,
@@ -106,6 +132,83 @@ defmodule BorutaIdentity.AdminTest do
       refute Repo.get(User, user_id)
       refute Repo.get(Internal.User, user_uid)
     end
+
+    test "revokes sessions, codes, and access tokens on deletion" do
+      user = user_fixture(%{}, "internal")
+      {_raw, session} = UserToken.build_session_token(user)
+      session = Repo.insert!(session)
+      client = Boruta.Factory.insert(:client)
+
+      access =
+        Boruta.Factory.insert(:token,
+          client: client,
+          sub: user.id,
+          refresh_token: "delete-refresh"
+        )
+
+      code = Boruta.Factory.insert(:token, client: client, sub: user.id, type: "code")
+
+      assert %Boruta.Oauth.Token{} = Boruta.AccessTokensAdapter.get_by(value: access.value)
+      assert BorutaAuth.Repo.get(Boruta.Ecto.Token, access.id)
+      assert %Boruta.Oauth.Token{} = Boruta.CodesAdapter.get_by(value: code.value)
+      assert {:ok, _} = Admin.delete_user(user.id)
+
+      refute Repo.get(UserToken, session.id)
+
+      assert %{revoked_at: revoked_at, refresh_token_revoked_at: refresh_revoked_at} =
+               BorutaAuth.Repo.reload(access)
+
+      assert revoked_at
+      refute refresh_revoked_at
+      assert BorutaAuth.Repo.reload(code).revoked_at
+      assert {:error, _} = AccessToken.authorize(value: access.value)
+
+      assert {:error, _} =
+               AccessToken.authorize(refresh_token: "delete-refresh")
+    end
+  end
+
+  test "blocking a user revokes existing sessions and OAuth grants" do
+    user = user_fixture(%{}, "internal")
+    {_raw, session} = UserToken.build_session_token(user)
+    session = Repo.insert!(session)
+    client = Boruta.Factory.insert(:client)
+
+    access =
+      Boruta.Factory.insert(:token, client: client, sub: user.id, refresh_token: "block-refresh")
+
+    agent = Boruta.Factory.insert(:token, client: client, sub: user.id, type: "agent_token")
+    code = Boruta.Factory.insert(:token, client: client, sub: user.id, type: "code")
+
+    assert %Boruta.Oauth.Token{} = Boruta.AccessTokensAdapter.get_by(value: access.value)
+    assert %Boruta.Oauth.Token{} = Boruta.AgentTokensAdapter.get_by(value: agent.value)
+    assert BorutaAuth.Repo.get(Boruta.Ecto.Token, access.id)
+    assert %Boruta.Oauth.Token{} = Boruta.CodesAdapter.get_by(value: code.value)
+    assert {:ok, %User{blocked: true}} = Admin.update_user(user, %{blocked: true})
+
+    refute Repo.get(UserToken, session.id)
+
+    assert %{revoked_at: revoked_at, refresh_token_revoked_at: refresh_revoked_at} =
+             BorutaAuth.Repo.reload(access)
+
+    assert revoked_at
+    refute refresh_revoked_at
+    assert BorutaAuth.Repo.reload(code).revoked_at
+    assert BorutaAuth.Repo.reload(agent).revoked_at
+    assert Boruta.CodesAdapter.get_by(value: code.value).revoked_at
+    assert {:error, _} = AccessToken.authorize(value: access.value)
+
+    assert {:error, _} =
+             AccessToken.authorize(refresh_token: "block-refresh")
+  end
+
+  test "a blocked user cannot use a session token" do
+    user = user_fixture(%{}, "internal")
+    {token, session} = UserToken.build_session_token(user)
+    Repo.insert!(session)
+    user |> User.changeset(%{blocked: true}) |> Repo.update!()
+
+    refute BorutaIdentity.Accounts.get_user_by_session_token(token)
   end
 
   describe "delete_user/1 with federated backend" do
@@ -122,6 +225,41 @@ defmodule BorutaIdentity.AdminTest do
 
   @tag :skip
   test "delete_user/1 with ldap backend"
+
+  describe "Internal.register/2" do
+    setup do
+      {:ok, backend: insert(:backend)}
+    end
+
+    test "registers a user with a UUID uid", %{backend: backend} do
+      uid = Ecto.UUID.generate()
+
+      assert {:ok, %User{uid: ^uid, account_type: "internal"}} =
+               Internal.register(backend, %{
+                 uid: uid,
+                 email: "registered@example.com",
+                 password: "a valid password"
+               })
+
+      assert %Internal.User{id: ^uid} = Repo.get!(Internal.User, uid)
+    end
+
+    test "rejects non-UUID uids without creating a user", %{backend: backend} do
+      for uid <- ["did:key:machine", "not-a-uuid"] do
+        assert {:error, %Ecto.Changeset{} = changeset} =
+                 Internal.register(backend, %{
+                   uid: uid,
+                   email: "registered@example.com",
+                   password: "a valid password"
+                 })
+
+        assert errors_on(changeset).uid == ["must be a UUID"]
+      end
+
+      assert Repo.aggregate(User, :count) == 0
+      assert Repo.aggregate(Internal.User, :count) == 0
+    end
+  end
 
   describe "create_user/2 with an internal backend" do
     setup do
@@ -140,6 +278,29 @@ defmodule BorutaIdentity.AdminTest do
       params = %{username: "test@created.email", password: "a valid password"}
 
       assert {:ok, %User{}} = Admin.create_user(backend, params)
+    end
+
+    test "creates a user with a custom uid", %{backend: backend} do
+      uid = SecureRandom.uuid()
+      params = %{uid: uid, username: "test@created.email", password: "a valid password"}
+
+      assert {:ok, %User{uid: ^uid}} = Admin.create_user(backend, params)
+      assert %Internal.User{id: ^uid} = Repo.get!(Internal.User, uid)
+    end
+
+    test "stores a DID on the internal user", %{backend: backend} do
+      did = "did:key:machine"
+      params = %{uid: did, username: "test@created.email", password: "a valid password"}
+
+      assert {:ok, %User{uid: uid, did: ^did}} = Admin.create_user(backend, params)
+      assert %Internal.User{id: ^uid, did: ^did} = Repo.get!(Internal.User, uid)
+    end
+
+    test "autogenerates user uid when custom uid is blank", %{backend: backend} do
+      params = %{uid: "", username: "test@created.email", password: "a valid password"}
+
+      assert {:ok, %User{uid: uid}} = Admin.create_user(backend, params)
+      assert %Internal.User{id: ^uid} = Repo.get!(Internal.User, uid)
     end
 
     test "creates a user with metadata", %{backend: backend} do
@@ -201,6 +362,7 @@ defmodule BorutaIdentity.AdminTest do
       }
 
       assert Enum.empty?(Repo.all(Internal.User))
+
       assert_raise Ecto.InvalidChangesetError, fn ->
         Admin.create_user(backend, params) == {:error, %Ecto.Changeset{}}
       end
@@ -273,6 +435,33 @@ defmodule BorutaIdentity.AdminTest do
       {:ok, user: user}
     end
 
+    test "rejects a DID already used by another user in the same backend", %{user: user} do
+      other_user = user_fixture(%{backend: user.backend})
+      did = "did:key:shared"
+
+      assert {:ok, %User{did: ^did}} = Admin.update_user(other_user, %{did: did})
+      assert {:error, %Ecto.Changeset{} = changeset} = Admin.update_user(user, %{did: did})
+      assert errors_on(changeset).did == ["has already been taken"]
+      assert %User{did: nil} = Repo.get!(User, user.id)
+      assert %Internal.User{did: nil} = Repo.get!(Internal.User, user.uid)
+    end
+
+    test "allows the same DID on different backends", %{user: user} do
+      other_user = user_fixture()
+      did = "did:key:shared"
+
+      assert {:ok, %User{did: ^did}} = Admin.update_user(user, %{did: did})
+      assert {:ok, %User{did: ^did}} = Admin.update_user(other_user, %{did: did})
+    end
+
+    test "persists DIDs longer than 255 characters in both records", %{user: user} do
+      did = "did:key:" <> String.duplicate("a", 256)
+
+      assert {:ok, %User{did: ^did}} = Admin.update_user(user, %{did: did})
+      assert %User{did: ^did} = Repo.get!(User, user.id)
+      assert %Internal.User{did: ^did} = Repo.get!(Internal.User, user.uid)
+    end
+
     test "updates user with metadata", %{user: user} do
       {:ok, _backend} =
         Ecto.Changeset.change(user.backend, %{metadata_fields: [%{attribute_name: "test"}]})
@@ -343,8 +532,71 @@ defmodule BorutaIdentity.AdminTest do
   @tag :skip
   test "create_raw_user/2"
 
-  @tag :skip
-  test "import_users/3"
+  describe "CSV metadata import" do
+    @tag :tmp_dir
+    test "persists mapped metadata with plaintext passwords and reports invalid rows", %{
+      tmp_dir: dir
+    } do
+      assert_metadata_import(dir, true)
+    end
+
+    @tag :tmp_dir
+    test "persists mapped metadata with hashed passwords and reports invalid rows", %{
+      tmp_dir: dir
+    } do
+      assert_metadata_import(dir, false)
+    end
+  end
+
+  defp assert_metadata_import(dir, hash_password) do
+    backend = insert(:backend, metadata_fields: [%{"attribute_name" => "sanity_note"}])
+    password = "valid password for import"
+    stored_password = if hash_password, do: password, else: Argon2.hash_pwd_salt(password)
+    path = Path.join(dir, "users.csv")
+
+    File.write!(
+      path,
+      NimbleCSV.RFC4180.dump_to_iodata([
+        ["login", "secret", "note", "identifier"],
+        ["first@example.com", stored_password, "first note", "did:key:first"],
+        ["invalid", stored_password, "invalid note", ""],
+        ["second@example.com", stored_password, "second note", ""]
+      ])
+    )
+
+    assert %{success_count: 2, error_count: 1, errors: [%{line: 2, changeset: changeset}]} =
+             Admin.import_users(backend, path, %{
+               hash_password: hash_password,
+               username_header: "login",
+               password_header: "secret",
+               did_header: "identifier",
+               metadata_headers: ["note>sanity_note"]
+             })
+
+    assert changeset.errors[:email]
+
+    for {email, note} <- [
+          {"first@example.com", "first note"},
+          {"second@example.com", "second note"}
+        ] do
+      user = Repo.get_by!(User, backend_id: backend.id, username: email)
+
+      assert %{
+               "sanity_note" => %{
+                 "value" => ^note,
+                 "status" => "valid",
+                 "origin" => "import - " <> _
+               }
+             } = user.metadata
+
+      internal_user = Repo.get!(Internal.User, user.uid)
+      assert user.did == if(email == "first@example.com", do: "did:key:first", else: nil)
+      assert internal_user.did == user.did
+      assert Argon2.verify_pass(password, internal_user.hashed_password)
+    end
+
+    refute Repo.get_by(Internal.User, backend_id: backend.id, email: "invalid")
+  end
 
   @tag :skip
   test "delete_user_authorized_scopes_by_id/1"

@@ -5,7 +5,7 @@
         {{ error }}
       </div>
       <div class="ui dates form">
-        <div class="ui stackable grid">
+        <form class="ui stackable grid">
           <div class="four wide request-times column">
             <h1>Business events</h1>
           </div>
@@ -16,33 +16,48 @@
             <input type="datetime-local" v-model="dateFilter.endAt" :disabled="pending" />
           </div>
           <div class="two wide request-times column">
-            <button class="ui fluid blue button" @click="getLogs()" :disabled="pending">Filter</button>
+            <button class="ui fluid tertiary button" @click="getLogs()" :disabled="pending">Filter</button>
           </div>
-        </div>
+        </form>
       </div>
-      <div class="ui segment">
+      <div class="ui dashboard-content segment" :class="{ loading: pending }" :aria-busy="pending">
         <div class="ui requests form">
           <div class="ui stackable grid">
             <div class="ten wide filter-form column">
+              <div class="field">
+                <label>Text search</label>
+                <div class="ui icon input">
+                  <input
+                    type="search"
+                    v-model="businessEventFilter.text"
+                    @keyup.enter="getLogs()"
+                    placeholder="Search log messages"
+                    :disabled="pending"
+                  />
+                  <i class="search icon"></i>
+                </div>
+              </div>
               <div class="field">
                 <label>Application</label>
                 <select @change="getLogs()" v-model="businessEventFilter.application" :disabled="pending">
                   <option :value="application" v-for="application in businessEventFiltersData.applications">{{ application }}</option>
                 </select>
               </div>
-              <div class="field">
-                <label>Domain</label>
-                <select @change="getLogs()" v-model="businessEventFilter.domain" :disabled="pending">
-                  <option value=''>All domains</option>
-                  <option :value="domain" v-for="domain in businessEventFiltersData.domains">{{ domain }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>Action</label>
-                <select @change="getLogs()" v-model="businessEventFilter.action" :disabled="pending">
-                  <option value=''>All actions</option>
-                  <option :value="action" v-for="action in businessEventFiltersData.actions">{{ action }}</option>
-                </select>
+              <div class="two fields">
+                <div class="field">
+                  <label>Domain</label>
+                  <select @change="getLogs()" v-model="businessEventFilter.domain" :disabled="pending">
+                    <option value=''>All domains</option>
+                    <option :value="domain" v-for="domain in businessEventFiltersData.domains">{{ domain }}</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Action</label>
+                  <select @change="getLogs()" v-model="businessEventFilter.action" :disabled="pending">
+                    <option value=''>All actions</option>
+                    <option :value="action" v-for="action in businessEventFiltersData.actions">{{ action }}</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div class="six wide log-count column">
@@ -52,6 +67,8 @@
             </div>
           </div>
         </div>
+      </div>
+      <div class="ui segment">
         <div class="ui stackable grid">
           <div class="ten wide filter-form column">
             <LineChart :chartData="businessEventCounts" :options="businessEventCountsOptions" height="500" :key="graphRerenders" />
@@ -99,9 +116,11 @@ Chart.register(...registerables)
 const MAX_LOG_LINES = 10000 // from backend limit
 
 function defaultDateFilter() {
+  const currentHour = moment().utc()
+
   return {
-    startAt: moment().utc().subtract(1, 'hour').format("yyyy-MM-DDTHH:mm"),
-    endAt: moment().utc().format("yyyy-MM-DDTHH:mm")
+    startAt: currentHour.clone().startOf('hour').format("yyyy-MM-DDTHH:mm"),
+    endAt: currentHour.clone().endOf('hour').format("yyyy-MM-DDTHH:mm")
   }
 }
 
@@ -157,7 +176,7 @@ export default {
       logCount: 0,
       graphRerenders: 0,
       businessEventFiltersData: {
-        applications: ['boruta_web', 'boruta_identity', 'boruta_gateway'],
+        applications: ['boruta_web', 'boruta_identity', 'boruta_admin', 'boruta_gateway'],
         domains: [],
         actions: []
       },
@@ -165,7 +184,8 @@ export default {
       businessEventFilter: {
         application: this.$route.query.application || 'boruta_web',
         domain: this.$route.query.domain || '',
-        action: this.$route.query.action || ''
+        action: this.$route.query.action || '',
+        text: this.$route.query.text || ''
       },
       counts: {},
       businessEventCounts: {
@@ -324,9 +344,9 @@ export default {
         this.populateGatewayTimes(gateway_times)
         this.businessEventFiltersData.domains = domains
         this.businessEventFiltersData.actions = actions
-        this.pending = false
         this.render()
       }).catch(error => this.error = error.message)
+        .finally(() => { this.pending = false })
     },
     render() {
       this.graphRerenders += 1
@@ -388,6 +408,7 @@ export default {
         application: to.query.application || 'boruta_web',
         domain: to.query.domain || '',
         action: to.query.action || '',
+        text: to.query.text || '',
       }
 
       this.overflow = false
@@ -419,6 +440,9 @@ function stringToColor(str) {
 <style scoped lang="scss">
 .dashboard {
   position: relative;
+  .dashboard-content.loading {
+    min-height: 12rem;
+  }
   .dates.form {
     margin-bottom: 1em;
   }

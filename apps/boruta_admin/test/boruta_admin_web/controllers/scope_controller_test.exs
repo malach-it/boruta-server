@@ -1,5 +1,5 @@
 defmodule BorutaAdminWeb.ScopeControllerTest do
-  import Boruta.Factory
+  import BorutaAdmin.Factory
 
   use BorutaAdminWeb.ConnCase
 
@@ -135,6 +135,12 @@ defmodule BorutaAdminWeb.ScopeControllerTest do
 
     @tag authorized: ["identity-providers:manage:all"]
     test "lists all scopes with identity providers management scope", %{conn: conn} do
+      conn = get(conn, Routes.admin_scope_path(conn, :index))
+      assert json_response(conn, 200)["data"] == []
+    end
+
+    @tag authorized: ["tokens:read:all"]
+    test "lists all scopes with tokens read scope", %{conn: conn} do
       conn = get(conn, Routes.admin_scope_path(conn, :index))
       assert json_response(conn, 200)["data"] == []
     end

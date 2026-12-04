@@ -93,9 +93,10 @@ defmodule BorutaIdentityWeb.UserSessionController do
   @impl BorutaIdentity.WebauthnAuthenticationApplication
   def webauthn_registration_missing(%Plug.Conn{query_params: query_params} = conn) do
     conn
-    |> put_flash(:warning, "You need to register a TOTP authenticator before continue.")
+    |> put_flash(:warning, "You need to register a Webauthn authenticator before continue.")
     |> redirect(
-      to: Routes.webauthn_path(BorutaIdentityWeb.Endpoint, :new, %{request: query_params["request"]})
+      to:
+        Routes.webauthn_path(BorutaIdentityWeb.Endpoint, :new, %{request: query_params["request"]})
     )
   end
 
@@ -118,7 +119,7 @@ defmodule BorutaIdentityWeb.UserSessionController do
       [:authentication, :log_in, :success],
       %{},
       %{
-        sub: user.uid,
+        sub: user.id,
         backend: user.backend,
         client_id: client_id
       }
@@ -166,7 +167,7 @@ defmodule BorutaIdentityWeb.UserSessionController do
       [:authentication, :log_out, :success],
       %{},
       %{
-        sub: user && user.uid,
+        sub: user && user.id,
         backend: user && user.backend,
         client_id: client_id
       }
@@ -226,7 +227,9 @@ defmodule BorutaIdentityWeb.UserSessionController do
   end
 
   @impl BorutaIdentity.TotpAuthenticationApplication
-  def totp_authenticated(%Plug.Conn{} = conn, _user) do
+  def totp_authenticated(%Plug.Conn{} = conn, user) do
+    log_mfa_authentication(conn, user, :totp, :success)
+
     conn
     |> put_session(
       :totp_authenticated,
@@ -243,6 +246,7 @@ defmodule BorutaIdentityWeb.UserSessionController do
         template: template
       }) do
     current_user = conn.assigns.current_user
+    log_mfa_authentication(conn, current_user, :totp, :failure)
 
     conn
     |> put_layout(false)
@@ -265,7 +269,9 @@ defmodule BorutaIdentityWeb.UserSessionController do
   end
 
   @impl BorutaIdentity.WebauthnAuthenticationApplication
-  def webauthn_authenticated(%Plug.Conn{} = conn, _user) do
+  def webauthn_authenticated(%Plug.Conn{} = conn, user) do
+    log_mfa_authentication(conn, user, :webauthn, :success)
+
     conn
     |> put_session(
       :webauthn_authenticated,
@@ -283,6 +289,7 @@ defmodule BorutaIdentityWeb.UserSessionController do
         template: template
       }) do
     current_user = conn.assigns.current_user
+    log_mfa_authentication(conn, current_user, :webauthn, :failure)
 
     conn
     |> put_layout(false)
@@ -295,6 +302,14 @@ defmodule BorutaIdentityWeb.UserSessionController do
         webauthn_options: webauthn_options,
         current_user: current_user
       }
+    )
+  end
+
+  defp log_mfa_authentication(conn, user, factor, result) do
+    :telemetry.execute(
+      [:authentication, factor, result],
+      %{},
+      %{client_id: client_id_from_request(conn), sub: user.id, backend_id: user.backend_id}
     )
   end
 end

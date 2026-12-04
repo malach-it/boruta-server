@@ -29,9 +29,13 @@
         <label>Pointer</label>
         <input type="text" v-model="claim.pointer" placeholder="family_name">
       </div>
+      <div class="field" :class="{ 'error': errors?.verifiable_credentials }">
+        <label>Default value</label>
+        <input type="text" v-model="claim.default_value" placeholder="Used when the referenced value is missing or empty">
+      </div>
       <div class="field" v-if="format === 'vc+sd-jwt'" :class="{ 'error': errors?.verifiable_credentials }">
-        <label>Expiration</label>
-        <input type="text" v-model="claim.expiration" placeholder="3784320000">
+        <label>Claim status TTL <i>(in seconds)</i></label>
+        <input type="text" inputmode="numeric" pattern="[1-9][0-9]*" v-model="claim.expiration" placeholder="3784320000">
       </div>
     </div>
     <div v-if="isObject">
@@ -45,7 +49,7 @@
           <VerifiableCredentialClaim :format="format" :credential="claim" :claim="childClaim" :errors="errors"></VerifiableCredentialClaim>
         </div>
         <div class="field">
-          <a class="ui blue fluid button" @click="addChildClaim(claim)">Add a claim</a>
+          <a class="ui tertiary fluid button" @click="addChildClaim(claim)">Add a claim</a>
         </div>
       </div>
     </div>
@@ -60,7 +64,7 @@
           <VerifiableCredentialClaim :format="format" :credential="claim" :claim="childItem" :errors="errors"></VerifiableCredentialClaim>
         </div>
         <div class="field">
-          <a class="ui blue fluid button" @click="addChildItem(claim)">Add a claim</a>
+          <a class="ui tertiary fluid button" @click="addChildItem(claim)">Add a claim</a>
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@
       <div ref="tabularMenu" class="ui top attached stackable tabular menu">
         <a id="general-configuration" @click="openTab" class="active item">General configuration</a>
         <a id="authorization" @click="openTab" class="item">Authorization</a>
+        <a v-if="$slots.activity" id="activity" @click="openTab" class="item">Activity</a>
       </div>
       <div ref="general-configuration" data-tab="general-configuration" class="ui bottom attached active tab segment">
         <h2>General configuration</h2>
@@ -13,6 +14,14 @@
           <select v-model="user.backend_id">
             <option :value="backend.id" v-for="backend in backends" :key="backend.id">{{ backend.name }}</option>
           </select>
+        </div>
+        <div class="field" v-if="!user.isPersisted" :class="{ 'error': user.errors?.uid || user.errors?.id }">
+          <label>User UID</label>
+          <input type="text" v-model="user.uid" placeholder="Must be an UUIDv4 or a did - Leave blank to autogenerate" />
+        </div>
+        <div class="field" v-if="user.isPersisted" :class="{ 'error': user.errors?.did }">
+          <label>DID</label>
+          <input type="text" v-model="user.did" placeholder="did:..." />
         </div>
         <div class="field" v-if="!user.isPersisted" :class="{ 'error': user.errors?.username }">
           <label>Username</label>
@@ -25,6 +34,12 @@
         <div class="field" :class="{ 'error': user.errors?.group }">
           <label>Group</label>
           <input type="text" v-model="user.group" />
+        </div>
+        <div class="field" :class="{ 'error': user.errors?.blocked }">
+          <div class="ui toggle checkbox">
+            <input type="checkbox" v-model="user.blocked">
+            <label>Blocked</label>
+          </div>
         </div>
         <section v-if="user.backend.metadata_fields.length">
           <h3>Metadata</h3>
@@ -68,9 +83,13 @@
         <RolesField :currentRoles="user.roles" @delete-role="deleteRole" @add-role="addRole" />
         <h3>Authorized scopes</h3>
         <ScopesField :currentScopes="user.authorized_scopes" @delete-scope="deleteScope" @add-scope="addScope" />
+        <slot name="consents" />
       </div>
-      <div class="actions">
-        <button class="ui right floated violet button" type="submit">{{ action }}</button>
+      <div v-if="$slots.activity" ref="activity" data-tab="activity" class="ui bottom attached tab segment">
+        <slot v-if="activeTab === 'activity'" name="activity" />
+      </div>
+      <div class="actions" v-if="activeTab !== 'activity'">
+        <button class="ui right floated primary button" :class="{ loading: user.loading }" :disabled="user.loading" type="submit">{{ action }}</button>
       </div>
     </form>
   </div>
@@ -89,6 +108,7 @@ import FormErrors from './FormErrors.vue'
 export default {
   name: 'user-form',
   props: ['user', 'action'],
+  emits: ['submit', 'back'],
   components: {
     ScopesField,
     RolesField,
@@ -97,6 +117,7 @@ export default {
   },
   data () {
     return {
+      activeTab: 'general-configuration',
       scopes: [],
       backends: []
     }
@@ -110,6 +131,9 @@ export default {
     })
   },
   methods: {
+    submit () {
+      this.$emit('submit')
+    },
     addScope () {
       this.user.authorized_scopes.push({ model: new Scope() })
     },
@@ -139,6 +163,7 @@ export default {
     },
     openTab (e) {
       const tab = e.target.id
+      this.activeTab = tab
       Array.from(this.$refs.tabularMenu.getElementsByClassName('item')).forEach(e => {
         if (e.id == tab) {
           e.classList.add('active')

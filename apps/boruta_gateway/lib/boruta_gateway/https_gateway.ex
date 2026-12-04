@@ -1,6 +1,8 @@
 defmodule BorutaGateway.HttpsGateway do
   @moduledoc false
 
+  require Logger
+
   defmodule Token do
     @moduledoc false
 
@@ -12,9 +14,10 @@ defmodule BorutaGateway.HttpsGateway do
   use GenServer
 
   alias BorutaAuth.Plugs.RateLimit.Counter
+  alias BorutaGateway.Authorization.OauthSession
   alias BorutaGateway.Certificate
   alias BorutaGateway.HttpRequest
-  alias BorutaGateway.HttpsGateway.Authorization
+  alias BorutaGateway.NoiseCancelling
   alias BorutaGateway.Upstreams
   alias BorutaGateway.Upstreams.Upstream
 
@@ -151,23 +154,11 @@ defmodule BorutaGateway.HttpsGateway do
   end
 
   def handle_info(:accept, state) do
-    case accept_downstream(state.listen_socket, state.handshake_timeout) do
-      {:ok, socket} ->
-        {:noreply, state |> reset_exchange(socket) |> arm_idle_timeout()}
-
-      {:error, _error} ->
-        {:stop, :shutdown, state}
-    end
+    accept_next_downstream(state)
   end
 
   def handle_info({:ssl_closed, socket}, %State{socket: socket} = state) do
-    case accept_downstream(state.listen_socket, state.handshake_timeout) do
-      {:ok, socket} ->
-        {:noreply, state |> reset_exchange(socket) |> arm_idle_timeout()}
-
-      {:error, _error} ->
-        {:stop, :shutdown, state}
-    end
+    accept_next_downstream(state)
   end
 
   def handle_info({:tcp_closed, socket}, %State{client_socket: socket} = state) do
@@ -242,6 +233,21 @@ defmodule BorutaGateway.HttpsGateway do
     {:noreply, state}
   end
 
+  defp accept_next_downstream(state) do
+    case accept_downstream(state.listen_socket, state.handshake_timeout) do
+      {:ok, socket} ->
+        {:noreply, state |> reset_exchange(socket) |> arm_idle_timeout()}
+
+      {:error, {:handshake, reason}} ->
+        Logger.debug("Rejected TLS handshake: #{inspect(reason)}")
+        send(self(), :accept)
+        {:noreply, state}
+
+      {:error, {:accept, _reason}} ->
+        {:stop, :shutdown, state}
+    end
+  end
+
   defp handle_downstream_request(socket, request, state) do
     payload = request.header_payload
     header = request.header
@@ -253,9 +259,13 @@ defmodule BorutaGateway.HttpsGateway do
       {:ok, method, path} ->
         path_info = path_info(path)
 
-        with %Upstream{} = upstream <- match_upstream(state.match_function, header, path_info),
+        with :ok <-
+               OauthSession.prepare(header, "https", request.body),
+             %Upstream{} = upstream <- match_upstream(state.match_function, header, path_info),
+             :ok <- check_noise_cancelling(upstream, method, path, state.remote_ip),
              :ok <- rate_limit(socket, upstream),
-             {:ok, token} <- Authorization.authorize(header, method, upstream) do
+             {:ok, token} <-
+               BorutaGateway.Authorization.authorize(header, method, upstream, "https") do
           connect_upstream(
             socket,
             payload,
@@ -270,6 +280,10 @@ defmodule BorutaGateway.HttpsGateway do
             })
           )
         else
+          {:browser_response, response} ->
+            send_downstream(socket, response)
+            {:noreply, close_downstream(socket, state)}
+
           nil ->
             response = "No upstream has been found corresponding to the given request."
 
@@ -281,6 +295,13 @@ defmodule BorutaGateway.HttpsGateway do
             )
 
             log_exchange(state, start, request_id, method, path, nil, 404, :failure)
+
+            {:noreply, close_downstream(socket, state)}
+
+          {:noise, upstream, prediction} ->
+            send_downstream(socket, NoiseCancelling.forbidden_response())
+
+            log_noise_cancellation(start, request_id, upstream, method, path, prediction)
 
             {:noreply, close_downstream(socket, state)}
 
@@ -334,6 +355,15 @@ defmodule BorutaGateway.HttpsGateway do
   end
 
   defp connect_upstream(socket, payload, state, upstream, token, request) do
+    payload = OauthSession.strip_cookie(payload, upstream)
+
+    payload =
+      if match?({:basic_authorized, _}, token) do
+        BorutaGateway.ForwardedHeaders.put_basic(payload, remote_ip(socket), :https)
+      else
+        payload
+      end
+
     case upstream.scheme do
       "http" ->
         case :gen_tcp.connect(
@@ -453,7 +483,7 @@ defmodule BorutaGateway.HttpsGateway do
       send_downstream(state.socket, payload)
       state = %{state | response: response}
 
-      case message_complete?(response) do
+      case message_complete?(response, state.method) do
         true ->
           {:noreply, close_exchange(state, socket, transport)}
 
@@ -477,7 +507,7 @@ defmodule BorutaGateway.HttpsGateway do
         {:ok, header, body} ->
           send_downstream(state.socket, clean_response_headers(header) <> "\r\n\r\n" <> body)
 
-          case message_complete?(response) do
+          case message_complete?(response, state.method) do
             true ->
               {:noreply, close_exchange(%{state | response: response}, socket, transport)}
 
@@ -522,10 +552,20 @@ defmodule BorutaGateway.HttpsGateway do
   defp mtls_options(%Upstream{}), do: []
 
   defp accept_downstream(listen_socket, handshake_timeout) do
-    with {:ok, socket} <- :ssl.transport_accept(listen_socket),
-         {:ok, socket} <- :ssl.handshake(socket, handshake_timeout) do
-      activate_downstream(socket)
-      {:ok, socket}
+    case :ssl.transport_accept(listen_socket) do
+      {:ok, socket} ->
+        case :ssl.handshake(socket, handshake_timeout) do
+          {:ok, socket} ->
+            activate_downstream(socket)
+            {:ok, socket}
+
+          {:error, reason} ->
+            :ssl.close(socket)
+            {:error, {:handshake, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, {:accept, reason}}
     end
   end
 
@@ -775,10 +815,32 @@ defmodule BorutaGateway.HttpsGateway do
       },
       %{
         request_id: request_id,
+        path: log_path(path),
         upstream: upstream,
         upstream_tls: upstream_tls(upstream)
       }
     )
+  end
+
+  defp log_noise_cancellation(start, request_id, upstream, method, path, prediction) do
+    :telemetry.execute(
+      [:boruta_gateway, :noise_cancelling, :cancelled],
+      %{response_time: :os.system_time(:microsecond) - start},
+      %{
+        request_id: request_id,
+        upstream: upstream,
+        method: method,
+        path: log_path(path),
+        prediction: prediction
+      }
+    )
+  end
+
+  defp check_noise_cancelling(upstream, method, path, remote_ip) do
+    case NoiseCancelling.check(upstream, method, path, remote_ip) do
+      :ok -> :ok
+      {:noise, prediction} -> {:noise, upstream, prediction}
+    end
   end
 
   defp upstream_time(%State{upstream_start: nil}, _stop), do: 0
@@ -808,10 +870,21 @@ defmodule BorutaGateway.HttpsGateway do
     transform_header(payload, upstream, false)
   end
 
-  defp transform_header(payload, upstream, :basic_authorized) do
+  defp transform_header(
+         payload,
+         %Upstream{forward_basic_auth_token: true} = upstream,
+         {:basic_authorized, token}
+       ) do
     payload
-    |> reject_headers(["authorization", "x-forwarded-authorization"])
-    |> transform_header(upstream, false)
+    |> reject_headers(["authorization"])
+    |> put_header("Authorization", "Bearer " <> token.value)
+    |> transform_header(upstream, true)
+  end
+
+  defp transform_header(payload, upstream, {:basic_authorized, _token}) do
+    payload
+    |> reject_headers(["authorization"])
+    |> transform_header(upstream, true)
   end
 
   defp transform_header(payload, upstream, preserve_forwarded_authorization?)
@@ -836,6 +909,11 @@ defmodule BorutaGateway.HttpsGateway do
   end
 
   defp transform_header(payload, upstream, token) do
+    payload =
+      if Regex.match?(~r{(?:^|\r\n)authorization\s*:}i, payload),
+        do: payload,
+        else: put_header(payload, "Authorization", "Bearer " <> token.value)
+
     claims = %{
       "scope" => token.scope,
       "sub" => token.sub,
@@ -1012,7 +1090,7 @@ defmodule BorutaGateway.HttpsGateway do
     end
   end
 
-  defp message_complete?(response) do
+  defp message_complete?(response, method) do
     case split_headers(response) do
       :error ->
         false
@@ -1021,11 +1099,13 @@ defmodule BorutaGateway.HttpsGateway do
         status_code = status_code(header)
         headers = response_headers(header)
 
-        response_body_complete?(status_code, headers, body)
+        response_body_complete?(status_code, method, headers, body)
     end
   end
 
-  defp response_body_complete?(status_code, headers, body) do
+  defp response_body_complete?(_status_code, "HEAD", _headers, _body), do: true
+
+  defp response_body_complete?(status_code, _method, headers, body) do
     cond do
       bodyless_status?(status_code) ->
         true

@@ -4,7 +4,7 @@ defmodule BorutaIdentity.MixProject do
   def project do
     [
       app: :boruta_identity,
-      version: "0.1.0",
+      version: "0.14.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -49,7 +49,7 @@ defmodule BorutaIdentity.MixProject do
       {:gen_smtp, "~> 1.1"},
       {:gettext, "~> 0.11"},
       {:jason, "~> 1.0"},
-      {:mox, "~> 1.0"},
+      {:mox, "~> 1.0", only: :test},
       {:mustachex, git: "https://github.com/jui/mustachex.git"},
       {:nebulex, "~> 3.0"},
       {:nebulex_distributed, "~> 3.2"},

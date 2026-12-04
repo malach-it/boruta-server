@@ -3,6 +3,7 @@ import { addClientErrorInterceptor } from './utils'
 
 const templates = [
   { type: 400, name: "bad-request", label: "Bad request" },
+  { type: 401, name: "unauthorized", label: "Unauthorized" },
   { type: 403, name: "forbidden", label: "Forbidden" },
   { type: 404, name: "not-found", label: "Not found" },
   { type: 500, name: "internal-server-error", label: "Internal server error" }
@@ -13,7 +14,8 @@ const defaults = {
   name: null,
   content: null,
   type: null,
-  errors: null
+  errors: null,
+  loading: false
 }
 
 const assign = {
@@ -36,6 +38,7 @@ class ErrorTemplate {
 
   save () {
     this.errors = null
+    this.loading = true
     // TODO trigger validate
     const { type, serialized } = this
 
@@ -54,6 +57,7 @@ class ErrorTemplate {
         this.errors = errors
         throw errors
       })
+      .finally(() => { this.loading = false })
   }
 
   destroy () {

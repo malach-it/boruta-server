@@ -4,7 +4,7 @@ defmodule BorutaAdmin.MixProject do
   def project do
     [
       app: :boruta_admin,
-      version: "0.1.0",
+      version: "0.14.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -71,7 +71,13 @@ defmodule BorutaAdmin.MixProject do
       setup: ["deps.get", "ecto.setup", "cmd npm install --prefix assets"],
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
-      test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]
+      test: [
+        "ecto.create --quiet",
+        "ecto.migrate --quiet -r BorutaAuth.Repo",
+        "ecto.migrate --quiet -r BorutaIdentity.Repo",
+        "ecto.migrate --quiet",
+        "test"
+      ]
     ]
   end
 end

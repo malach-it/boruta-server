@@ -7,23 +7,33 @@ import { addClientErrorInterceptor } from './utils'
 
 const defaults = {
   errors: null,
+  loading: false,
   authorize_scopes: false,
   authorized_scopes: [],
+  consents: [],
   roles: [],
   organizations: [],
+  uid: '',
+  did: '',
   backend_id: '',
   backend: new Backend(),
+  last_login_at: null,
   metadata: {},
-  federated_metadata: {}
+  federated_metadata: {},
+  blocked: false
 }
 
 const assign = {
   id: function ({ id }) { this.id = id },
   uid: function ({ uid }) { this.uid = uid },
+  did: function ({ did }) { this.did = did || '' },
   backend: function ({ backend }) { this.backend = backend },
   username: function ({ username }) { this.username = username },
+  last_login_at: function ({ last_login_at }) { this.last_login_at = last_login_at },
   totp_registered_at: function ({ totp_registered_at }) { this.totp_registered_at = totp_registered_at },
+  webauthn_registered_at: function ({ webauthn_registered_at }) { this.webauthn_registered_at = webauthn_registered_at },
   federated_metadata: function ({ federated_metadata }) { this.federated_metadata = federated_metadata },
+  blocked: function ({ blocked }) { this.blocked = blocked },
   metadata: function ({ metadata: rawMetadata }) {
     const metadata = {}
 
@@ -41,6 +51,7 @@ const assign = {
       return { model: new Scope(scope) }
     })
   },
+  consents: function ({ consents }) { this.consents = consents || [] },
   roles: function ({ roles }) {
     this.roles = roles.map((role) => {
       return { model: new Role(role) }
@@ -88,7 +99,13 @@ class User {
 
   async save () {
     this.errors = null
-    await this.validate()
+    this.loading = true
+    try {
+      await this.validate()
+    } catch (error) {
+      this.loading = false
+      throw error
+    }
 
     const { id, backend_id, serialized } = this
     let response
@@ -112,6 +129,7 @@ class User {
         this.errors = errors
         throw errors
       })
+      .finally(() => { this.loading = false })
   }
 
   destroy () {
@@ -119,7 +137,7 @@ class User {
   }
 
   get serialized () {
-    const { id, username, password, metadata: rawMetadata, group, authorized_scopes, roles, organizations } = this
+    const { id, uid, did, username, password, metadata: rawMetadata, group, blocked, authorized_scopes, roles, organizations } = this
 
     const metadata = {}
 
@@ -135,10 +153,13 @@ class User {
 
     return {
       id,
+      uid,
+      did,
       username,
       password,
       metadata,
       group,
+      blocked,
       authorized_scopes: authorized_scopes.map(({ model }) => model.serialized),
       roles: roles.map(({ model }) => model.serialized),
       organizations: organizations.map(({ model }) => model.serialized)
@@ -186,6 +207,8 @@ User.upload = function ({ backendId, file, options }) {
   formData.append("file", file)
   if (options.usernameHeader && options.usernameHeader !== '')
     formData.append("options[username_header]", options.usernameHeader)
+  if (options.didHeader && options.didHeader !== '')
+    formData.append("options[did_header]", options.didHeader)
   if (options.passwordHeader && options.passwordHeader !== '')
     formData.append("options[password_header]", options.passwordHeader)
   if (options.hashPassword && options.hashPassword !== '')

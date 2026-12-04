@@ -20,7 +20,7 @@ config :boruta_identity, BorutaIdentity.Repo,
   hostname: System.get_env("POSTGRES_HOST") || "localhost",
   pool_size: 10
 
-config :boruta_gateway, BorutaGateway.Repo,
+config :boruta_gateway, BorutaGateway.PostgresRepo,
   username: System.get_env("POSTGRES_USER") || "postgres",
   password: System.get_env("POSTGRES_PASSWORD") || "postgres",
   database: System.get_env("POSTGRES_DATABASE") || "boruta_gateway_dev",
@@ -39,11 +39,11 @@ config :boruta_gateway,
   sidecar_server: System.get_env("BORUTA_GATEWAY_SIDECAR", "true") == "true"
 
 config :boruta_web, BorutaWeb.Endpoint,
-  server: true,
+  server: System.get_env("BORUTA_OAUTH_SERVER", "true") == "true",
   cache_static_manifest: "priv/static/cache_manifest.json"
 
 config :boruta_admin, BorutaAdminWeb.Endpoint,
-  server: true,
+  server: System.get_env("BORUTA_ADMIN_SERVER", "true") == "true",
   cache_static_manifest: "priv/static/cache_manifest.json"
 
 config :boruta_identity, BorutaIdentity.Endpoint,

@@ -7,6 +7,7 @@ const defaults = {
   roles: [],
   type: "Elixir.BorutaIdentity.Accounts.Internal",
   errors: null,
+  loading: false,
   password_hashing_alg: "argon2",
   password_hashing_opts: {},
   features: [],
@@ -138,6 +139,7 @@ class Backend {
 
   save() {
     this.errors = null;
+    this.loading = true;
     // TODO trigger validate
     let response;
     const { id, serialized } = this;
@@ -163,7 +165,8 @@ class Backend {
         const { errors } = error.response.data;
         this.errors = errors;
         throw errors;
-      });
+      })
+      .finally(() => { this.loading = false });
   }
 
   destroy() {
@@ -215,12 +218,14 @@ class Backend {
     });
 
     function serializeClaim (claim) {
-      const { type, name, label, pointer, claims, items } = claim
+      const { type, name, label, pointer, default_value, expiration, claims, items } = claim
       return {
         type,
         name,
         label,
         pointer,
+        ...(default_value !== undefined ? { default_value } : {}),
+        ...(expiration !== undefined ? { expiration: expiration === '' ? null : expiration } : {}),
         claims: claims.map(serializeClaim),
         items: items.map(serializeClaim)
       }
@@ -236,10 +241,11 @@ class Backend {
       password_hashing_alg,
       password_hashing_opts: formattedPasswordHashingOpts,
       metadata_fields: metadata_fields.map(
-        ({ attribute_name, user_editable, scopes }) => ({
+        ({ attribute_name, user_editable, scopes, default_value }) => ({
           attribute_name,
           user_editable,
           scopes: scopes.map(({ name }) => name),
+          default_value,
         })
       ),
       federated_servers: federated_servers.map((federatedServer) => {

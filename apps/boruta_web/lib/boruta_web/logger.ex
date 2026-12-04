@@ -41,6 +41,11 @@ defmodule BorutaWeb.Logger do
         &__MODULE__.authorization_direct_post_failure_handler/4
       },
       {
+        :credential_issue_success,
+        [:credential, :issue, :success],
+        &__MODULE__.credential_issue_success_handler/4
+      },
+      {
         :authorization_introspect_success,
         [:authorization, :introspect, :success],
         &__MODULE__.authorization_introspect_success_handler/4
@@ -110,7 +115,8 @@ defmodule BorutaWeb.Logger do
           response_mode: response_mode,
           expires_in: expires_in,
           client_id: client_id,
-          current_user: current_user
+          sub: sub,
+          scope: scope
         },
         _
       ) do
@@ -123,7 +129,8 @@ defmodule BorutaWeb.Logger do
       " - ",
       "success",
       log_attribute("client_id", client_id),
-      log_attribute("sub", current_user && current_user.uid),
+      log_attribute("sub", sub),
+      quoted_log_attribute("scope", scope),
       log_attribute("type", type),
       log_attribute("response_mode", response_mode),
       log_attribute("expires_in", expires_in)
@@ -153,7 +160,7 @@ defmodule BorutaWeb.Logger do
       " - ",
       "failure",
       log_attribute("client_id", client_id),
-      log_attribute("sub", current_user && current_user.uid),
+      log_attribute("sub", current_user && current_user.id),
       log_attribute("status", status),
       log_attribute("error", error),
       log_attribute("error_description", ~s{"#{error_description}"})
@@ -168,6 +175,7 @@ defmodule BorutaWeb.Logger do
         %{
           client_id: client_id,
           sub: sub,
+          scope: scope,
           token_type: token_type,
           expires_in: expires_in
         },
@@ -183,6 +191,7 @@ defmodule BorutaWeb.Logger do
       "success",
       log_attribute("client_id", client_id),
       log_attribute("sub", sub),
+      quoted_log_attribute("scope", scope),
       log_attribute("token_type", token_type),
       log_attribute("expires_in", expires_in)
     ]
@@ -253,6 +262,28 @@ defmodule BorutaWeb.Logger do
     Logger.log(:info, fn -> log_line end, type: :business)
   end
 
+  def credential_issue_success_handler(
+        _,
+        _measurements,
+        %{client_id: client_id, sub: sub, format: format},
+        _
+      ) do
+    log_line = [
+      "boruta_web",
+      ?\s,
+      "credential",
+      ?\s,
+      "issue",
+      " - ",
+      "success",
+      log_attribute("client_id", client_id),
+      log_attribute("sub", sub),
+      log_attribute("format", format)
+    ]
+
+    Logger.log(:info, fn -> log_line end, type: :business)
+  end
+
   def authorization_introspect_success_handler(
         _,
         _measurements,
@@ -308,7 +339,7 @@ defmodule BorutaWeb.Logger do
   def authorization_revoke_success_handler(
         _,
         _measurements,
-        %{},
+        %{sub: sub},
         _
       ) do
     log_line = [
@@ -318,7 +349,8 @@ defmodule BorutaWeb.Logger do
       ?\s,
       "revoke",
       " - ",
-      "success"
+      "success",
+      log_attribute("sub", sub)
     ]
 
     Logger.log(:info, fn -> log_line end, type: :business)

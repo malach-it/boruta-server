@@ -34,7 +34,6 @@ defmodule BorutaGateway.ServiceRegistryTest do
              "certificate" => certificate,
              "certificate_paths" => %{
                "certificate" => _certificate_path,
-               "root_ca_certificate" => _root_ca_certificate_path,
                "trusted_certificates" => _trusted_certificates_path
              },
              "services" => [
@@ -240,21 +239,17 @@ defmodule BorutaGateway.ServiceRegistryTest do
     assert root_record.private_key =~ "BEGIN PRIVATE KEY"
   end
 
-  test "certificate generation writes the registry root CA as the local cluster CA" do
+  test "certificate generation does not expose persistent cluster CA paths" do
     root_ca = Certificate.generate_root_ca_pem!()
-    paths = Certificate.paths()
-
-    File.write!(paths.root_ca_certificate, "stale certificate")
-    File.write!(paths.root_ca_private_key, "stale private key")
-
     Certificate.ensure!(root_ca)
 
-    assert File.read!(paths.root_ca_certificate) == root_ca.certificate
-    assert File.read!(paths.root_ca_private_key) == root_ca.private_key
+    refute Map.has_key?(Certificate.paths(), :root_ca_certificate)
+    refute Map.has_key?(Certificate.paths(), :root_ca_private_key)
   end
 
-  test "gateway cacerts include system CAs while proxy cacerts stay root-only" do
+  test "loaded cacerts remain separate from the VM-wide system CAs" do
     previous_certificate_config = Application.get_env(:boruta_gateway, Certificate)
+    public_key_cacerts = :public_key.cacerts_get()
     system_ca = :crypto.strong_rand_bytes(16)
 
     :boruta_gateway
@@ -276,6 +271,7 @@ defmodule BorutaGateway.ServiceRegistryTest do
 
     assert Certificate.cacerts() == [root_certificate]
     assert Certificate.gateway_cacerts() == [system_ca, root_certificate]
+    assert :public_key.cacerts_get() == public_key_cacerts
   end
 
   test "service registry process marks the current record offline on shutdown" do

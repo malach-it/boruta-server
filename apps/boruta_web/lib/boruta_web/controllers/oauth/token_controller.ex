@@ -7,9 +7,14 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   alias Boruta.Oauth
   alias Boruta.Oauth.Error
+  alias Boruta.Oauth.ResourceOwner
   alias Boruta.Oauth.TokenResponse
   alias Boruta.Openid
   alias Boruta.Openid.DirectPostResponse
+  alias BorutaIdentity.Accounts.Machine
+  alias BorutaIdentity.Accounts.Sessions
+  alias BorutaIdentity.IdentityProviders.Backend
+  alias BorutaIdentityWeb.Authenticable
   alias BorutaWeb.OauthView
   alias BorutaWeb.PresentationServer
 
@@ -26,6 +31,7 @@ defmodule BorutaWeb.Oauth.TokenController do
       %{
         client_id: response.token.client.id,
         sub: response.token.sub,
+        scope: response.token.scope,
         token_type: response.token_type,
         expires_in: response.expires_in
       }
@@ -84,6 +90,13 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   @impl Boruta.Openid.DirectPostApplication
   def code_not_found(conn) do
+    emit_direct_post_failure(
+      conn,
+      :not_found,
+      :not_found,
+      "Direct post code not found."
+    )
+
     send_resp(conn, 404, "")
   end
 
@@ -94,20 +107,28 @@ defmodule BorutaWeb.Oauth.TokenController do
         error: error,
         error_description: error_description
       }) do
+    emit_direct_post_failure(conn, status, error, error_description)
+
     conn
     |> put_status(status)
     |> put_view(OauthView)
     |> render("error.json", error: error, error_description: error_description)
   end
 
-  def authentication_failure(conn, %Error{} = error) do
-    redirect(conn, external: Error.redirect_to_url(error))
+  def authentication_failure(
+        conn,
+        %Error{status: status, error: error, error_description: error_description} = oauth_error
+      ) do
+    emit_direct_post_failure(conn, status, error, error_description)
+
+    redirect(conn, external: Error.redirect_to_url(oauth_error))
   end
 
   @impl Boruta.Openid.DirectPostApplication
   def direct_post_success(conn, %DirectPostResponse{vp_token: vp_token} = response)
       when not is_nil(vp_token) do
     {:ok, %{"kid" => kid}} = Joken.peek_header(vp_token)
+    emit_direct_post_success(response)
 
     case tl(String.split(response.code.response_type, " ")) do
       [] ->
@@ -124,6 +145,7 @@ defmodule BorutaWeb.Oauth.TokenController do
           %{callback_uri | host: callback_uri.host || "", query: query}
           |> URI.to_string()
 
+        PresentationServer.authenticated(response.code.value, callback_uri, response.id_token)
         redirect(conn, external: callback_uri)
 
       response_types ->
@@ -131,7 +153,7 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => next_authorize_scope(response.code),
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
           "redirect_uri" => response.redirect_uri
@@ -139,7 +161,7 @@ defmodule BorutaWeb.Oauth.TokenController do
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
 
-        PresentationServer.authenticated(response.code.value, redirect_uri)
+        PresentationServer.authenticated(response.code.value, redirect_uri, response.id_token)
         redirect(conn, external: redirect_uri)
     end
   end
@@ -150,17 +172,18 @@ defmodule BorutaWeb.Oauth.TokenController do
       )
       when not is_nil(id_token) do
     {:ok, %{"kid" => kid}} = Joken.peek_header(id_token)
+    emit_direct_post_success(response)
 
     params = %{
       "client_id" => kid,
       "response_type" => response.code.response_type,
       "client_metadata" => "{}",
-      "scope" => next_authorize_scope(response.code),
+      "scope" => next_authorize_scope(response.code, String.split(response.code.response_type)),
       "state" => response.code.state,
       "code" => response.code.value,
       "redirect_uri" => response.redirect_uri,
       "presentation_definition" =>
-        encode_presentation_definition(response.presentation_definition)
+        encode_presentation_definition(response.code.presentation_definition)
     }
 
     redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
@@ -170,8 +193,33 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   def direct_post_success(conn, %DirectPostResponse{id_token: id_token, code: code} = response)
       when not is_nil(id_token) do
-    {:ok, %{"kid" => kid}} = Joken.peek_header(id_token)
+    with {:ok, %{"kid" => kid}} <- Joken.peek_header(id_token),
+         true <- kid == code.sub,
+         {:ok, machine} <- Machine.domain_user!(%ResourceOwner{sub: id_token}, Backend.default!()),
+         {:ok, machine, session_token} <- Sessions.create_user_session(machine) do
+      conn =
+        conn
+        |> fetch_session()
+        |> Authenticable.store_user_session(session_token, code.sub)
+        |> put_session(:machine_authorization, %{
+          code: code.value,
+          client_id: code.sub,
+          user_id: machine.id
+        })
 
+      emit_direct_post_success(response)
+      redirect_after_machine_authentication(conn, response, kid)
+    else
+      _ ->
+        authentication_failure(conn, %Error{
+          status: :unauthorized,
+          error: :invalid_resource_owner,
+          error_description: "Machine authentication failed."
+        })
+    end
+  end
+
+  defp redirect_after_machine_authentication(conn, response, kid) do
     case tl(String.split(response.code.response_type, " ")) do
       [] ->
         query =
@@ -194,17 +242,17 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => next_authorize_scope(response.code),
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
           "redirect_uri" => response.redirect_uri,
           "presentation_definition" =>
-            encode_presentation_definition(response.presentation_definition)
+            encode_presentation_definition(response.code.presentation_definition)
         }
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
 
-        PresentationServer.authenticated(code.value, redirect_uri)
+        PresentationServer.authenticated(response.code.value, redirect_uri)
         redirect(conn, external: redirect_uri)
     end
   end
@@ -218,10 +266,39 @@ defmodule BorutaWeb.Oauth.TokenController do
   defp encode_presentation_definition(presentation_definition),
     do: Jason.encode!(presentation_definition)
 
-  defp next_authorize_scope(%{scope: scope, requested_scope: requested_scope}) do
+  defp next_authorize_scope(%{scope: scope, requested_scope: requested_scope}, ["vp_token" | _]) do
     [scope, requested_scope]
     |> Enum.flat_map(&Boruta.Oauth.Scope.split/1)
     |> Enum.uniq()
     |> Enum.join(" ")
+  end
+
+  defp next_authorize_scope(%{scope: scope}, _response_types), do: scope
+
+  defp emit_direct_post_success(%DirectPostResponse{code: code}) do
+    :telemetry.execute(
+      [:authorization, :direct_post, :success],
+      %{},
+      %{
+        client_id: code.client && code.client.id,
+        sub: code.sub,
+        code_id: code.id,
+        response_type: code.response_type,
+        requested_scope: code.requested_scope
+      }
+    )
+  end
+
+  defp emit_direct_post_failure(conn, status, error, error_description) do
+    :telemetry.execute(
+      [:authorization, :direct_post, :failure],
+      %{},
+      %{
+        code_id: conn.path_params["code_id"],
+        status: status,
+        error: error,
+        error_description: error_description
+      }
+    )
   end
 end

@@ -37,18 +37,33 @@ defmodule BorutaIdentity.Accounts.Internal do
 
   @impl BorutaIdentity.Accounts.Registrations
   def register(backend, registration_params) do
+    changeset =
+      Internal.User.registration_changeset(
+        %Internal.User{
+          group: registration_params[:group],
+          metadata: registration_params[:metadata]
+        },
+        registration_params,
+        %{backend: backend}
+      )
+
+    changeset =
+      case registration_params[:uid] do
+        nil ->
+          changeset
+
+        "" ->
+          changeset
+
+        uid ->
+          case Ecto.UUID.cast(uid) do
+            {:ok, uuid} -> Ecto.Changeset.put_change(changeset, :id, uuid)
+            :error -> Ecto.Changeset.add_error(changeset, :uid, "must be a UUID")
+          end
+      end
+
     with {:ok, user} <-
-           Internal.User.registration_changeset(
-             %Internal.User{
-               group: registration_params[:group],
-               metadata: registration_params[:metadata]
-             },
-             registration_params,
-             %{
-               backend: backend
-             }
-           )
-           |> Repo.insert() do
+           Repo.insert(changeset) do
       {:ok, domain_user!(user, backend)}
     end
   end
@@ -67,27 +82,53 @@ defmodule BorutaIdentity.Accounts.Internal do
 
   @impl BorutaIdentity.Accounts.Sessions
   def domain_user!(
-        %Internal.User{id: id, email: email, metadata: metadata, group: group},
+        %Internal.User{id: id, did: did, email: email, metadata: metadata, group: group},
         %Backend{
           id: backend_id
         } = backend,
         repo \\ Repo
       ) do
+    domain_user =
+      case repo.get_by(User, backend_id: backend_id, uid: id) do
+        nil ->
+          insert_domain_user!(id, did, email, metadata, group, backend, repo)
+
+        %User{username: ^email, did: ^did} = user
+        when (is_nil(group) or user.group == group) and
+               (is_nil(metadata) or user.metadata == metadata) ->
+          user
+
+        user ->
+          attrs = %{did: did}
+          attrs = if is_binary(group), do: Map.put(attrs, :group, group), else: attrs
+          attrs = if is_map(metadata), do: Map.put(attrs, :metadata, metadata), else: attrs
+
+          user
+          |> User.changeset(attrs)
+          |> Ecto.Changeset.change(username: email)
+          |> repo.update!()
+      end
+
+    repo.preload(domain_user, [:authorized_scopes, :consents, :backend, :organizations])
+  end
+
+  defp insert_domain_user!(id, did, email, metadata, group, backend, repo) do
     impl_user_params = %{
       uid: id,
+      did: did,
       username: email,
       group: group,
-      backend_id: backend_id,
+      backend_id: backend.id,
       account_type: @account_type
     }
 
     {replace, impl_user_params} =
       case metadata do
         %{} = metadata ->
-          {[:username, :metadata, :group], Map.put(impl_user_params, :metadata, metadata)}
+          {[:username, :metadata, :group, :did], Map.put(impl_user_params, :metadata, metadata)}
 
         _ ->
-          {[:username, :group], impl_user_params}
+          {[:username, :group, :did], impl_user_params}
       end
 
     User.implementation_changeset(impl_user_params, backend)
@@ -96,7 +137,6 @@ defmodule BorutaIdentity.Accounts.Internal do
       returning: true,
       conflict_target: [:backend_id, :uid]
     )
-    |> Repo.preload([:authorized_scopes, :consents, :backend, :organizations])
   end
 
   # BorutaIdentity.Accounts.Sessions, BorutaIdentity.Accounts.Settings
@@ -128,10 +168,11 @@ defmodule BorutaIdentity.Accounts.Internal do
   def update_user(backend, user, params) do
     Repo.transaction(fn repo ->
       case %{user | metadata: params[:metadata], group: params[:group]}
-             |> Internal.User.update_changeset(params, %{backend: backend})
-             |> repo.update() do
+           |> Internal.User.update_changeset(params, %{backend: backend})
+           |> repo.update() do
         {:ok, user} ->
           domain_user!(user, backend, repo)
+
         {:error, error} ->
           Repo.rollback(error)
       end
@@ -150,41 +191,60 @@ defmodule BorutaIdentity.Accounts.Internal do
   def create_user(backend, params) do
     Repo.transaction(fn repo ->
       case Internal.User.registration_changeset(
-               %Internal.User{
-                 group: params[:group],
-                 metadata: params[:metadata]
-               },
-               %{
-                 email: params[:username],
-                 password: params[:password]
-               },
-               %{backend: backend}
-             )
-             |> repo.insert() do
-
+             internal_user(params),
+             %{
+               email: params[:username],
+               password: params[:password]
+             },
+             %{backend: backend}
+           )
+           |> repo.insert() do
         {:ok, user} ->
           domain_user!(user, backend, repo)
+
         {:error, error} ->
           Repo.rollback(error)
       end
     end)
   end
 
+  defp internal_user(%{uid: "did:" <> _key = did} = params) do
+    %Internal.User{did: did, group: params[:group], metadata: params[:metadata]}
+  end
+
+  defp internal_user(%{uid: uid} = params) when is_binary(uid) and uid != "" do
+    %Internal.User{
+      id: uid,
+      did: if(params[:did] in [nil, ""], do: nil, else: params[:did]),
+      group: params[:group],
+      metadata: params[:metadata]
+    }
+  end
+
+  defp internal_user(params) do
+    %Internal.User{
+      did: if(params[:did] in [nil, ""], do: nil, else: params[:did]),
+      group: params[:group],
+      metadata: params[:metadata]
+    }
+  end
+
   @impl BorutaIdentity.Admin
   def create_raw_user(backend, params) do
-    # TODO database transaction
-    with {:ok, user} <-
-           Internal.User.raw_registration_changeset(
-             %Internal.User{},
+    Repo.transaction(fn repo ->
+      case Internal.User.raw_registration_changeset(
+             internal_user(params),
              %{
                email: params[:username],
                hashed_password: params[:hashed_password]
              },
              %{backend: backend}
            )
-           |> Repo.insert() do
-      {:ok, domain_user!(user, backend)}
-    end
+           |> repo.insert() do
+        {:ok, user} -> domain_user!(user, backend, repo)
+        {:error, error} -> Repo.rollback(error)
+      end
+    end)
   end
 
   defp get_user_by_reset_password_token(token) do

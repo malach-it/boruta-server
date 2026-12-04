@@ -35,14 +35,6 @@ BorutaAuth.Repo.insert(
 
 BorutaAuth.Repo.insert(
   %Boruta.Ecto.Scope{
-    name: "roles:manage:all",
-    label: "Manage all roles"
-  },
-  on_conflict: :nothing
-)
-
-BorutaAuth.Repo.insert(
-  %Boruta.Ecto.Scope{
     name: "clients:manage:all",
     label: "Manage all clients"
   },
@@ -89,6 +81,14 @@ BorutaAuth.Repo.insert(
   on_conflict: :nothing
 )
 
+BorutaAuth.Repo.insert(
+  %Boruta.Ecto.Scope{
+    name: "tokens:read:all",
+    label: "Read all tokens"
+  },
+  on_conflict: :nothing
+)
+
 client_id = System.get_env("BORUTA_ADMIN_OAUTH_CLIENT_ID", "6a2f41a3-c54c-fce8-32d2-0324e1c32e20")
 
 client =
@@ -99,6 +99,7 @@ client =
          redirect_uris: [
            "#{System.get_env("BORUTA_ADMIN_BASE_URL", "http://localhost:4001")}/oauth-callback"
          ],
+         supported_grant_types: ["client_credentials", "implicit", "revoke"],
          access_token_ttl: 3600,
          authorization_code_ttl: 60,
          public_revoke: true
@@ -152,11 +153,11 @@ user =
         "users:manage:all",
         "clients:manage:all",
         "scopes:manage:all",
-        "roles:manage:all",
         "upstreams:manage:all",
         "identity-providers:manage:all",
         "configuration:manage:all",
-        "logs:read:all"
+        "logs:read:all",
+        "tokens:read:all"
       ])
       |> Enum.map(fn %{id: scope_id} ->
         %BorutaIdentity.Accounts.UserAuthorizedScope{

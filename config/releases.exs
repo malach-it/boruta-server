@@ -22,7 +22,14 @@ config :boruta_identity, BorutaIdentity.Repo,
   pool_size: String.to_integer(System.get_env("POOL_SIZE", "5")),
   after_connect: {BorutaIdentity.Repo, :set_limit, []}
 
-config :boruta_gateway, BorutaGateway.Repo,
+config :boruta_gateway, BorutaGateway.MnesiaRepo,
+  path:
+    System.get_env(
+      "BORUTA_GATEWAY_MNESIA_DIR",
+      Path.expand("../boruta_gateway_mnesia", __DIR__)
+    )
+
+config :boruta_gateway, BorutaGateway.PostgresRepo,
   username: System.get_env("POSTGRES_USER") || "postgres",
   password: System.get_env("POSTGRES_PASSWORD") || "postgres",
   database: System.get_env("POSTGRES_DATABASE") || "boruta_gateway",
@@ -35,6 +42,10 @@ config :boruta_admin, BorutaAdmin.Repo,
   database: System.get_env("POSTGRES_DATABASE") || "boruta_admin",
   hostname: System.get_env("POSTGRES_HOST") || "localhost",
   pool_size: 2
+
+config :boruta_gateway,
+  repo_backend: System.get_env("BORUTA_GATEWAY_BACKEND", "postgres"),
+  session_secret_key_base: System.get_env("SECRET_KEY_BASE")
 
 config :boruta_identity, Boruta.Accounts, secret_key_base: System.get_env("SECRET_KEY_BASE")
 
@@ -64,6 +75,7 @@ config :boruta_gateway,
     System.get_env("BORUTA_GATEWAY_SIDECAR_HTTPS_VERIFY_CLIENT_CERTIFICATE", "false") == "true"
 
 config :boruta_web, BorutaWeb.Endpoint,
+  server: System.get_env("BORUTA_OAUTH_SERVER", "true") == "true",
   http: [
     port: System.get_env("BORUTA_OAUTH_PORT", "8080") |> String.to_integer(),
     ip:
@@ -99,6 +111,7 @@ config :boruta_identity, BorutaIdentityWeb.Authenticable,
     System.get_env("BORUTA_REMEMBER_ME_COOKIE", "_boruta_identity_web_user_remember_me")
 
 config :boruta_admin, BorutaAdminWeb.Endpoint,
+  server: System.get_env("BORUTA_ADMIN_SERVER", "true") == "true",
   http: [
     port: System.get_env("BORUTA_ADMIN_PORT", "8081") |> String.to_integer(),
     ip:
@@ -142,7 +155,8 @@ config :boruta, Boruta.Oauth,
   }
 
 config :boruta_auth, BorutaAuth.LogRotate,
-  max_retention_days: String.to_integer(System.get_env("MAX_LOG_RETENTION_DAYS", "60"))
+  max_retention_days: String.to_integer(System.get_env("MAX_LOG_RETENTION_DAYS", "60")),
+  enabled: System.get_env("DISABLE_FILE_LOGGING", "false") != "true"
 
 libcluster_hosts =
   "LIBCLUSTER_HOSTS"

@@ -2,13 +2,13 @@
   <div class="client-list">
     <Toaster :active="deleted" message="Client has been deleted" type="warning" />
     <Toaster :active="errorMessage" :message="errorMessage" type="error" />
-    <router-link :to="{ name: 'new-client' }" class="ui violet main create button">Add a client</router-link>
+    <router-link :to="{ name: 'new-client' }" class="ui primary main create button">Add a client</router-link>
     <div class="container">
       <div class="ui error message" v-if="error">
         {{ error }}
       </div>
       <div class="ui info message">
-        Clients are here relying parties as defined in <a target="_blank" href="https://datatracker.ietf.org/doc/html/rfc6749#section-1.1">OAuth 2.0 RFC</a>. They are the applications that require a priviledge access to a HTTP service secured by the Boruta authorization server.
+        Clients are here relying parties as defined in <a target="_blank" href="https://datatracker.ietf.org/doc/html/rfc6749#section-1.1">OAuth 2.0 RFC</a>. They are the applications that require a privileged access to a HTTP service secured by the Boruta authorization server.
       </div>
       <div class="ui two column clients stackable grid" v-if="clients.length">
         <div v-for="client in clients" class="ui column" :key="client.id">
@@ -22,7 +22,7 @@
             <div class="actions">
               <router-link
                 :to="{ name: 'edit-client', params: { clientId: client.id } }"
-                class="ui tiny blue button">edit</router-link>
+                class="ui tiny secondary button">edit</router-link>
               <a v-on:click="deleteClient(client)" class="ui tiny red button">delete</a>
             </div>
             <div class="ui attribute list">

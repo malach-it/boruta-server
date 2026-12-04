@@ -28,10 +28,12 @@ defmodule BorutaIdentity.Accounts.User do
   @type t :: %__MODULE__{
           id: String.t() | nil,
           uid: String.t() | nil,
+          did: String.t() | nil,
           username: String.t() | nil,
           password: String.t() | nil,
           metadata: map(),
           federated_metadata: map(),
+          blocked: boolean(),
           totp_secret: String.t() | nil,
           webauthn_challenge: String.t() | nil,
           confirmed_at: DateTime.t() | nil,
@@ -54,11 +56,13 @@ defmodule BorutaIdentity.Accounts.User do
     "required" => ["value", "status"]
   }
 
-  def account_types, do: [
-    BorutaIdentity.Accounts.Federated.account_type(),
-    BorutaIdentity.Accounts.Internal.account_type(),
-    BorutaIdentity.Accounts.Ldap.account_type()
-  ]
+  def account_types,
+    do: [
+      BorutaIdentity.Accounts.Federated.account_type(),
+      BorutaIdentity.Accounts.Internal.account_type(),
+      BorutaIdentity.Accounts.Ldap.account_type(),
+      BorutaIdentity.Accounts.Machine.account_type()
+    ]
 
   @derive {Inspect, except: [:password]}
   @primary_key {:id, Ecto.UUID, autogenerate: true}
@@ -67,12 +71,14 @@ defmodule BorutaIdentity.Accounts.User do
     # TODO add email field
     field(:username, :string)
     field(:uid, :string)
+    field(:did, :string)
     field(:group, :string)
     field(:password, :string, virtual: true)
     field(:confirmed_at, :utc_datetime_usec)
     field(:last_login_at, :utc_datetime_usec)
     field(:metadata, :map, default: %{})
     field(:federated_metadata, :map, default: %{})
+    field(:blocked, :boolean, default: false)
     field(:totp_secret, :string)
     field(:totp_registered_at, :utc_datetime_usec)
     field(:webauthn_challenge, :string)
@@ -96,22 +102,26 @@ defmodule BorutaIdentity.Accounts.User do
     |> cast(attrs, [
       :backend_id,
       :uid,
+      :did,
       :username,
       :group,
       :metadata,
       :federated_metadata,
+      :blocked,
       :account_type
     ])
     |> metadata_template_filter(backend)
     |> validate_required([:backend_id, :uid, :username, :account_type])
     |> validate_inclusion(:account_type, account_types())
+    |> unique_constraint(:did, name: :users_backend_id_did_index)
     |> validate_metadata()
     |> validate_group()
   end
 
   def changeset(user, attrs \\ %{}) do
     user
-    |> cast(attrs, [:metadata, :group])
+    |> cast(attrs, [:metadata, :group, :blocked, :did])
+    |> unique_constraint(:did, name: :users_backend_id_did_index)
     |> validate_group()
     |> validate_metadata()
   end

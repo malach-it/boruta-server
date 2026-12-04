@@ -14,10 +14,14 @@ const defaultUnauthorizedResponse = JSON.stringify({
 
 const defaults = {
   errors: null,
+  loading: false,
   node_name: 'global',
   uris: [],
   required_scopes: [],
   authorization_type: 'oauth_bearer',
+  oauth_session_flow: 'verifiable_presentation',
+  oauth_session_wallet_uri: null,
+  forward_basic_auth_token: false,
   error_content_type: 'application/json',
   forbidden_response: defaultForbiddenResponse,
   unauthorized_response: defaultUnauthorizedResponse,
@@ -27,7 +31,10 @@ const defaults = {
   rate_limit_time_unit: 'second',
   rate_limit_penality: 500,
   rate_limit_timeout: 5000,
-  rate_limit_memory_length: 50
+  rate_limit_memory_length: 50,
+  noise_cancelling_enabled: false,
+  noise_cancelling_configured: false,
+  openapi_spec: null
 }
 
 const assign = {
@@ -49,11 +56,16 @@ const assign = {
   rate_limit_penality: function ({ rate_limit_penality }) { this.rate_limit_penality = rate_limit_penality },
   rate_limit_timeout: function ({ rate_limit_timeout }) { this.rate_limit_timeout = rate_limit_timeout },
   rate_limit_memory_length: function ({ rate_limit_memory_length }) { this.rate_limit_memory_length = rate_limit_memory_length },
+  noise_cancelling_enabled: function ({ noise_cancelling_enabled }) { this.noise_cancelling_enabled = noise_cancelling_enabled },
+  noise_cancelling_configured: function ({ noise_cancelling_configured }) { this.noise_cancelling_configured = noise_cancelling_configured },
   uris: function ({ uris }) {
     this.uris = uris.map((uri) => ({ uri }))
   },
   authorize: function ({ authorize }) { this.authorize = authorize },
+  forward_basic_auth_token: function ({ forward_basic_auth_token }) { this.forward_basic_auth_token = forward_basic_auth_token },
   authorization_type: function ({ authorization_type }) { this.authorization_type = authorization_type },
+  oauth_session_flow: function ({ oauth_session_flow }) { this.oauth_session_flow = oauth_session_flow },
+  oauth_session_wallet_uri: function ({ oauth_session_wallet_uri }) { this.oauth_session_wallet_uri = oauth_session_wallet_uri },
   required_scopes: function ({ required_scopes }) {
     this.required_scopes = Object.keys(required_scopes).flatMap((method) => {
       return required_scopes[method].map(name => ({ model: new Scope({ name }), method: method }))
@@ -82,6 +94,7 @@ class Upstream {
 
   save () {
     this.errors = null
+    this.loading = true
     // TODO trigger validate
     let response
     const { id, serialized } = this
@@ -99,6 +112,7 @@ class Upstream {
           this[key] = params[key]
           assign[key].bind(this)(params)
         })
+        this.openapi_spec = null
         return this
       })
       .catch((error) => {
@@ -106,6 +120,7 @@ class Upstream {
         this.errors = errors
         throw errors
       })
+      .finally(() => { this.loading = false })
   }
 
   destroy () {
@@ -129,6 +144,9 @@ class Upstream {
       strip_uri,
       authorize,
       authorization_type,
+      oauth_session_flow,
+      oauth_session_wallet_uri,
+      forward_basic_auth_token,
       required_scopes,
       error_content_type,
       forbidden_response,
@@ -143,7 +161,9 @@ class Upstream {
       rate_limit_time_unit,
       rate_limit_penality,
       rate_limit_timeout,
-      rate_limit_memory_length
+      rate_limit_memory_length,
+      noise_cancelling_enabled,
+      openapi_spec
     } = this
 
     return {
@@ -162,6 +182,9 @@ class Upstream {
       strip_uri,
       authorize,
       authorization_type,
+      oauth_session_flow,
+      oauth_session_wallet_uri,
+      forward_basic_auth_token,
       error_content_type,
       forbidden_response,
       unauthorized_response,
@@ -175,7 +198,9 @@ class Upstream {
       rate_limit_time_unit,
       rate_limit_penality,
       rate_limit_timeout,
-      rate_limit_memory_length
+      rate_limit_memory_length,
+      noise_cancelling_enabled,
+      openapi_spec
     }
   }
 }

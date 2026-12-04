@@ -4,7 +4,7 @@ defmodule BorutaGateway.MixProject do
   def project do
     [
       app: :boruta_gateway,
-      version: "0.1.0",
+      version: "0.14.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -39,10 +39,12 @@ defmodule BorutaGateway.MixProject do
       {:boruta_auth, in_umbrella: true},
       {:boruta_identity, in_umbrella: true},
       {:ecto_sql, "~> 3.0"},
+      {:ecto3_mnesia, "== 0.3.0"},
       {:ex_json_schema, "~> 0.9"},
       {:finch, "~> 0.10"},
       {:jason, "~> 1.0"},
       {:postgrex, ">= 0.0.0"},
+      {:rustler, "~> 0.38.0", runtime: false},
       {:secure_random, "~> 0.5"},
       {:telemetry, "~> 1.0"},
       {:yaml_elixir, "~> 2.9"}
@@ -59,7 +61,12 @@ defmodule BorutaGateway.MixProject do
     [
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
-      test: ["ecto.create --quiet", "ecto.migrate", "test"]
+      test: [
+        "ecto.create --quiet",
+        "ecto.migrate --quiet -r BorutaAuth.Repo",
+        "ecto.migrate",
+        "test"
+      ]
     ]
   end
 end

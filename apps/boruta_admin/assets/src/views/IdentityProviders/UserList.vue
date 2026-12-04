@@ -3,8 +3,8 @@
     <Toaster :active="deleted" message="User has been deleted" type="warning" />
     <Toaster :active="errorMessage" :message="errorMessage" type="error" />
     <div class="main buttons">
-      <router-link :to="{ name: 'user-import' }" class="ui violet main create button">Import users</router-link>
-      <router-link :to="{ name: 'new-user' }" class="ui violet main create button">Add a user</router-link>
+      <router-link :to="{ name: 'user-import' }" class="ui primary main create button">Import users</router-link>
+      <router-link :to="{ name: 'new-user' }" class="ui primary main create button">Add a user</router-link>
     </div>
     <div class="container">
       <div class="ui error message" v-if="error">
@@ -25,24 +25,21 @@
             <div class="actions">
               <router-link
                 :to="{ name: 'edit-user', params: { userId: user.id } }"
-                class="ui tiny blue button">edit</router-link>
+                class="ui tiny secondary button">edit</router-link>
               <a v-on:click="deleteUser(user)" class="ui tiny red button">delete</a>
             </div>
             <div class="ui attribute list">
               <div class="item">
                 <span class="header">ID</span>
                 <span class="description">{{ user.id }}</span>
-                <span class="ui mini basic violet label" v-if="user.totp_registered_at">MFA</span>
               </div>
               <div class="item">
                 <span class="header">UID</span>
                 <span class="description">{{ user.uid }}</span>
-                <span class="ui mini basic violet label" v-if="user.totp_registered_at">MFA</span>
               </div>
               <div class="item">
                 <span class="header">Username</span>
                 <span class="description">{{ user.username }}</span>
-                <span class="ui mini basic violet label" v-if="user.totp_registered_at">MFA</span>
               </div>
               <div class="item" v-if="user.roles.length">
                 <span class="header">Roles</span>
@@ -60,6 +57,10 @@
                 <span class="header">Backend</span>
                 <span class="description"><router-link :to="{ name: 'edit-backend', params: { backendId: user.backend.id } }">{{ user.backend.name }}</router-link></span>
               </div>
+            </div>
+            <div class="tags">
+              <span class="ui mini basic primary label" v-if="user.webauthn_registered_at">MFA</span>
+              <span class="ui mini basic primary label" v-if="user.totp_registered_at">MFA</span>
             </div>
           </div>
         </div>
@@ -193,6 +194,11 @@ export default {
 <style scoped lang="scss">
 .users.grid {
   margin-bottom: 1em!important;
+}
+.tags {
+  position: absolute;
+  right: 0.1em;
+  bottom: 0.1em
 }
 .roles.description {
   span {

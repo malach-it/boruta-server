@@ -15,7 +15,6 @@ defmodule BorutaAdminWeb.ScopeController do
     "clients:manage:all",
     "identity-providers:manage:all",
     "scopes:manage:all",
-    "roles:manage:all",
     "upstreams:manage:all"
   ]
 
@@ -25,7 +24,8 @@ defmodule BorutaAdminWeb.ScopeController do
       "scopes:manage:all",
       "users:manage:all",
       "clients:manage:all",
-      "identity-providers:manage:all"
+      "identity-providers:manage:all",
+      "tokens:read:all"
     ]
     when action in [:index, :show]
   )

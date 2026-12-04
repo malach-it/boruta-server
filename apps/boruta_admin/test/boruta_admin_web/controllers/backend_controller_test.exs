@@ -1,7 +1,7 @@
 defmodule BorutaAdminWeb.BackendControllerTest do
   use BorutaAdminWeb.ConnCase
 
-  import BorutaIdentity.Factory
+  import BorutaAdmin.IdentityFactory
 
   alias BorutaIdentity.IdentityProviders
   alias BorutaIdentity.IdentityProviders.Backend
@@ -249,6 +249,61 @@ defmodule BorutaAdminWeb.BackendControllerTest do
                "name" => "some updated name",
                "type" => "Elixir.BorutaIdentity.Accounts.Internal"
              } = json_response(conn, 200)["data"]
+    end
+
+    @tag authorized: ["identity-providers:manage:all"]
+    test "persists and returns a credential claim default", %{conn: conn, backend: backend} do
+      credentials = [
+        %{
+          "version" => "13",
+          "credential_identifier" => "Employment",
+          "types" => "VerifiableCredential Employment",
+          "format" => "jwt_vc_json",
+          "display" => %{"name" => "Employment", "logo" => %{}},
+          "claims" => [
+            %{
+              "type" => "attribute",
+              "name" => "job_title",
+              "pointer" => "job_title",
+              "default_value" => "Engineer"
+            }
+          ]
+        }
+      ]
+
+      conn =
+        patch(conn, Routes.admin_backend_path(conn, :update, backend), %{
+          "backend" => %{"verifiable_credentials" => credentials}
+        })
+
+      assert json_response(conn, 200)["data"]["verifiable_credentials"] == credentials
+      assert Repo.get!(Backend, backend.id).verifiable_credentials == credentials
+
+      conn = get(conn, Routes.admin_backend_path(conn, :show, backend))
+      assert json_response(conn, 200)["data"]["verifiable_credentials"] == credentials
+    end
+
+    @tag authorized: ["identity-providers:manage:all"]
+    test "persists and returns a metadata attribute default", %{conn: conn, backend: backend} do
+      fields = [
+        %{
+          "attribute_name" => "job_title",
+          "user_editable" => true,
+          "scopes" => ["credential"],
+          "default_value" => "Engineer"
+        }
+      ]
+
+      conn =
+        patch(conn, Routes.admin_backend_path(conn, :update, backend), %{
+          "backend" => %{"metadata_fields" => fields}
+        })
+
+      assert json_response(conn, 200)["data"]["metadata_fields"] == fields
+      assert Repo.get!(Backend, backend.id).metadata_fields == fields
+
+      conn = get(conn, Routes.admin_backend_path(conn, :show, backend))
+      assert json_response(conn, 200)["data"]["metadata_fields"] == fields
     end
   end
 

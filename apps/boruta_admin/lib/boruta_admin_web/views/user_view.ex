@@ -25,17 +25,25 @@ defmodule BorutaAdminWeb.UserView do
   end
 
   def render("show.json", %{user: user}) do
-    %{data: render_one(user, UserView, "user.json")}
+    consents =
+      Accounts.list_user_consents(user.id)
+      |> Enum.map(&Map.take(&1, [:id, :client_id, :scopes, :updated_at]))
+
+    %{data: render_one(user, UserView, "user.json") |> Map.put(:consents, consents)}
   end
 
   def render("user.json", %{user: user}) do
     %{
       id: user.id,
       uid: user.uid,
+      did: user.did,
       username: user.username,
+      last_login_at: user.last_login_at,
       totp_registered_at: user.totp_registered_at,
+      webauthn_registered_at: user.webauthn_registered_at,
       metadata: user.metadata,
       federated_metadata: user.federated_metadata,
+      blocked: user.blocked,
       group: user.group,
       authorized_scopes: Accounts.get_user_scopes(user.id),
       organizations: Accounts.get_user_organizations(user.id),

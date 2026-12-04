@@ -79,16 +79,17 @@ defmodule BorutaIdentityWeb.ConnCase do
 
   It returns an updated `conn`.
   """
-  def log_in(conn, user, params \\ %{}) do
+  def log_in(conn, user, params \\ %{}, client_id \\ nil) do
     token = generate_user_session_token(user)
 
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
+    |> Plug.Conn.fetch_query_params()
     |> Map.put(:body_params, params)
-    |> Authenticable.store_user_session(token)
+    |> Authenticable.store_user_session(token, client_id)
   end
 
-  def with_a_request(_params) do
+  def with_a_request(%{conn: conn}) do
     identity_provider =
       BorutaIdentity.Factory.insert(:identity_provider,
         registrable: true,
@@ -117,6 +118,12 @@ defmodule BorutaIdentityWeb.ConnCase do
         BorutaIdentityWeb.Token.application_signer()
       )
 
-    %{request: jwt, identity_provider: identity_provider, client: client, requested_scope: scope}
+    %{
+      conn: %{conn | query_params: %{"request" => jwt}},
+      request: jwt,
+      identity_provider: identity_provider,
+      client: client,
+      requested_scope: scope
+    }
   end
 end

@@ -1,7 +1,10 @@
 defmodule BorutaWeb.Oauth.ClientCredentialsTest do
   use BorutaWeb.ConnCase
 
-  import Boruta.Factory
+  import BorutaWeb.Factory
+
+  alias Boruta.Oauth.{Client, Token, TokenResponse}
+  alias BorutaWeb.Oauth.TokenController
 
   setup %{conn: conn} do
     {:ok, conn: conn}
@@ -32,7 +35,7 @@ defmodule BorutaWeb.Oauth.ClientCredentialsTest do
       assert json_response(conn, 400) == %{
                "error" => "invalid_request",
                "error_description" =>
-                 "Request body validation failed. #/grant_type do match required pattern /^(client_credentials|agent_credentials|password|agent_code|authorization_code|refresh_token)$/."
+                 "Request body validation failed. #/grant_type do match required pattern /^(client_credentials|agent_credentials|code_chain|password|agent_code|authorization_code|refresh_token)$/."
              }
     end
 
@@ -136,5 +139,43 @@ defmodule BorutaWeb.Oauth.ClientCredentialsTest do
       assert expires_in
       assert refresh_token
     end
+  end
+
+  test "token success emits the issued token scope", %{conn: conn} do
+    test_pid = self()
+    handler_id = {__MODULE__, test_pid, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:authorization, :token, :success],
+        fn event, measurements, metadata, _config ->
+          send(test_pid, {event, measurements, metadata})
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    response = %TokenResponse{
+      expires_in: 60,
+      access_token: "access-token",
+      token: %Token{
+        type: "access_token",
+        client: %Client{id: "client-id"},
+        sub: "user-id",
+        scope: "openid profile"
+      }
+    }
+
+    conn = TokenController.token_success(conn, response)
+
+    assert json_response(conn, 200)["access_token"] == "access-token"
+
+    assert_received {
+      [:authorization, :token, :success],
+      %{},
+      %{client_id: "client-id", sub: "user-id", scope: "openid profile"}
+    }
   end
 end

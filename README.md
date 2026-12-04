@@ -1,6 +1,10 @@
 ![logo-yellow](images/logo-yellow.png)
 
-boruta is a standalone authorization server that aims to implement OAuth 2.0 and Openid Connect up to decentralized identity specifications. It provides administration tools and a customizable identity provider out of the box to manage authorization, but also an experimental gateway to apply access rules to incoming traffic.
+boruta is an identity and access management solution implementing OAuth 2.0
+specifications up to decentralized identity. It includes along with the
+authorization server a gateway and an administration interface that helps to
+provide authentication and authorization to HTTP services with possible
+verifiable credentials issuance and presentation.
 
 ## Status
 
@@ -132,6 +136,29 @@ The applications will be available on different ports (depending on the values p
 
 Admin credentials are the one seeded and available in environment file.
 
+### Command line interface
+
+The `boruta` and `boruta_admin` releases include `bin/boruta-cli`, which uses the following syntax:
+
+CLI commands authenticate the admin OAuth client using
+`BORUTA_ADMIN_OAUTH_CLIENT_ID` and `BORUTA_ADMIN_OAUTH_CLIENT_SECRET`.
+
+```text
+boruta-cli <resource> <action> [resource-id] [response-filter ...] [-- action-parameter ...]
+```
+
+```bash
+bin/boruta-cli role index
+bin/boruta-cli client show CLIENT_ID id name
+bin/boruta-cli upstream update UPSTREAM_ID -- scheme:https port:443
+bin/boruta-cli client update CLIENT_ID -- identity_provider:id:IDENTITY_PROVIDER_ID
+bin/boruta-cli logs index request_id status label -- events_only:true
+```
+
+Arguments before `--` filter the YAML response, while action parameters after `--` are sent to the controller and must use `key:value` syntax. Colon-separated parameter segments create nested maps, and numeric segments address zero-based array indices. For example, `backend show BACKEND_ID verifiable_credentials:0:claims:0` filters the response to the first claim, while `backend update BACKEND_ID -- verifiable_credentials:0:claims:0:label:"test"` updates its label. Commands without `--` retain legacy parameter parsing, except that indexed paths on read actions are recognized as response filters. Explicit parameters override command defaults.
+
+Use an unquoted `[]` value to send an empty array, for example `client update CLIENT_ID -- redirect_uris:[]` or `backend update BACKEND_ID -- verifiable_credentials:0:claims:[]`. Quote the value as `"[]"` when the literal string is required instead.
+
 ### Run a development server
 
 1. first you need to get project dependencies
@@ -181,58 +208,7 @@ In order to authenticate to the administration interface you will be asked for c
 
 ## Environment variables
 
-| Variable name                        | description         |
-| ------------------------------------ | ------------------- |
-| `SECRET_KEY_BASE`                    | The Phoenix secret key base. It must be at least 64 characters long. |
-| `BORUTA_SESSION_COOKIE_KEY`          | The session cookie key shared by the web, identity, and admin endpoints. Defaults to `_boruta_web_key`. |
-| `BORUTA_SESSION_COOKIE_SIGNING_SALT` | The signing salt used for the shared session cookie. Defaults to `OCKBuS86`. |
-| `BORUTA_REMEMBER_ME_COOKIE`          | The identity remember-me cookie name. Defaults to `_boruta_identity_web_user_remember_me`. |
-| `POSTGRES_USER`                      | The database user provided as credentials in postgreSQL connections. |
-| `POSTGRES_PASSWORD`                  | The database password provided as credentials in postgreSQL connections. |
-| `POSTGRES_DATABASE`                  | The database name provided in postgreSQL connections. |
-| `POSTGRES_HOST`                      | The database host provided in postgreSQL connections. |
-| `POOL_SIZE`                          | The postgreSQL pool size of each application, the real connection count will be twice that value. |
-| `MAX_LOG_RETENTION_DAYS`             | The number of days the logs are kept to the server. This value defaults to 60. |
-| `LIBCLUSTER_HOSTS`                   | A comma-separated list of Erlang node names used for libcluster Docker Compose discovery, for example `boruta@boruta-1,boruta@boruta-2`. |
-| `K8S_NAMESPACE`                      | If set along with K8S_SELECTOR, it setups libcluster in order to connect boruta erlang nodes in kubernetes together. |
-| `K8S_SELECTOR`                       | If set along with K8S_NAMESPACE, it setups libcluster in order to connect boruta erlang nodes in kubernetes together. |
-| `BORUTA_ADMIN_OAUTH_CLIENT_ID`       | An uuidv4 string representing the admin oauth client id. It will be part of the client seeded in the setup task. |
-| `BORUTA_ADMIN_OAUTH_CLIENT_SECRET`   | The admin oauth client secret. It will be part of the client seeded in the setup task. |
-| `BORUTA_ADMIN_OAUTH_BASE_URL`        | The URL base URL of the authorization server admin will use (linked to above client_id and secret, without trailing slash). |
-| `BORUTA_ADMIN_EMAIL`                 | The first admin email. It will be part of the user seeded in the setup task. |
-| `BORUTA_ADMIN_PASSWORD`              | The first admin password. It will be part of the user seeded in the setup task. |
-| `BORUTA_ADMIN_HOST`                  | The host that represent the host where boruta admin server will be deployed to. |
-| `BORUTA_ADMIN_BIND`                  | The IP address the boruta admin server will be bound to. |
-| `BORUTA_ADMIN_PORT`                  | The port where boruta admin server will be exposed on. |
-| `BORUTA_ADMIN_BASE_URL`              | The base URL where boruta admin server http endpoint will be deployed to (without trailing slash). |
-| `BORUTA_OAUTH_SCHEME`                | The scheme that will be used for URL building, default to https. |
-| `BORUTA_OAUTH_HOST`                  | The host where boruta oauth server will be deployed to. |
-| `BORUTA_OAUTH_BIND`                  | The IP address the boruta oauth server will be bound to. |
-| `BORUTA_OAUTH_PORT`                  | The port where boruta oauth server will be exposed on. |
-| `BORUTA_OAUTH_ACCEPTORS`             | The number of acceptor processes for the boruta oauth server. Defaults to 8. |
-| `BORUTA_OAUTH_BASE_URL`              | The base URL where boruta oauth server http endpoint will be deployed to (without trailing slash). |
-| `BORUTA_GATEWAY_SERVER`              | Enables the HTTP gateway listener. Defaults to true. |
-| `BORUTA_GATEWAY_PORT`                | The port where boruta gateway will be exposed on. Defaults to 8083. |
-| `BORUTA_GATEWAY_SIDECAR`             | Enables the HTTP microgateway listener. Defaults to true. |
-| `BORUTA_GATEWAY_SIDECAR_PORT`        | The port where boruta microgateway will be exposed on. Defaults to 8084. |
-| `BORUTA_GATEWAY_PROXY_SERVER`        | Enables the HTTP forward proxy listener. Defaults to true. |
-| `BORUTA_GATEWAY_PROXY_PORT`          | The port where boruta HTTP forward proxy will be exposed on. Defaults to 5555. |
-| `BORUTA_GATEWAY_HTTPS_PROXY_SERVER`  | Enables the HTTPS forward proxy listener. Defaults to true. |
-| `BORUTA_GATEWAY_HTTPS_PROXY_PORT`    | The port where boruta HTTPS forward proxy will be exposed on. Defaults to 4444. |
-| `BORUTA_GATEWAY_HTTPS_SERVER`        | Enables the HTTPS gateway listener. Defaults to false. |
-| `BORUTA_GATEWAY_HTTPS_PORT`          | The port where boruta HTTPS gateway will be exposed on. Defaults to 8043. |
-| `BORUTA_GATEWAY_HTTPS_VERIFY_CLIENT_CERTIFICATE` | Requires and verifies client certificates on the HTTPS gateway listener. Defaults to false. |
-| `BORUTA_GATEWAY_SIDECAR_HTTPS_SERVER` | Enables the HTTPS microgateway listener. Defaults to false. |
-| `BORUTA_GATEWAY_SIDECAR_HTTPS_PORT`  | The port where boruta HTTPS microgateway will be exposed on. Defaults to 8044. |
-| `BORUTA_GATEWAY_SIDECAR_HTTPS_VERIFY_CLIENT_CERTIFICATE` | Requires and verifies client certificates on the HTTPS microgateway listener. Defaults to false. |
-| `BORUTA_GATEWAY_ACCEPTORS`           | The number of acceptor processes for the gateway and microgateway. Defaults to 8. |
-| `BORUTA_GATEWAY_CONFIGURATION_PATH`  | The path containing the gateway static configuration. |
-| `BORUTA_CONFIGURATION_PATH`          | The path containing the boruta static configuration. |
-| `BORUTA_SUB_RESTRICTED`              | If set, the uid of the only user to have access to the administration interface. |
-| `BORUTA_ORGANIZATION_RESTRICTED`     | If set, the uid of the only organization to have access to the administration interface. |
-| `DID_RESOLVER_BASE_URL`              | Did resolver API endpoint, accroding to the [W3C DID resolution specification](https://w3c.github.io/did-resolution/) |
-| `DID_REGISTRAR_BASE_URL`             | Did registrar API endpoint, accroding to the [W3C DID registration specification](https://identity.foundation/did-registration/) |
-| `DID_SERVICES_API_KEY`               | API key granting access to DID revolver and registrar services. |
+See [documentation](https://malach-it.github.io/documentation.boruta/docs/provider-configuration/environment-variables)
 
 ## Code of Conduct
 
@@ -241,6 +217,8 @@ This product community follows the code of conduct available [here](CODE_OF_COND
 ## License
 
 This code is released under the [Apache 2.0](LICENSE.md) license.
+Third-party components and administration color palettes are documented in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## General Terms and Conditions
 

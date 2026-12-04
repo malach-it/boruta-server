@@ -7,6 +7,7 @@
         <a id="uris" @click="openTab" class="item">URIs</a>
         <a id="authorization" @click="openTab" class="item">Authorization</a>
         <a id="security" @click="openTab" class="item">Security</a>
+        <a v-if="$slots.activity" id="activity" @click="openTab" class="item">Activity</a>
       </div>
       <div ref="form">
         <div ref="general-configuration" data-tab="general-configuration" class="ui bottom attached active tab segment">
@@ -47,7 +48,7 @@
                 <i v-on:click="deleteUpstreamUri(upstreamUri)" class="close icon"></i>
               </div>
             </div>
-            <a v-on:click.prevent="addUpstreamUri()" class="ui blue fluid button">Add an upstream uri</a>
+            <a v-on:click.prevent="addUpstreamUri()" class="ui tertiary fluid button">Add an upstream uri</a>
           </div>
           <div class="field">
             <div class="ui toggle checkbox">
@@ -68,10 +69,32 @@
             <label>Authorization type</label>
             <select v-model="upstream.authorization_type">
               <option value="oauth_bearer">OAuth bearer token</option>
+              <option value="oauth_session">OAuth cookie session</option>
               <option value="http_basic">HTTP Basic credentials</option>
             </select>
             <div class="ui info message" v-if="upstream.authorization_type === 'http_basic'">
               Credentials are verified against users from the default backend and are not forwarded upstream.
+            </div>
+          </div>
+          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session'" :class="{ 'error': upstream.errors?.oauth_session_flow }">
+            <label>Session authentication flow</label>
+            <select v-model="upstream.oauth_session_flow">
+              <option value="implicit">Implicit grant</option>
+              <option value="verifiable_presentation">Verifiable presentation</option>
+            </select>
+          </div>
+          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && upstream.oauth_session_flow === 'verifiable_presentation'" :class="{ 'error': upstream.errors?.oauth_session_wallet_uri }">
+            <label>Wallet URI</label>
+            <input type="text" v-model="upstream.oauth_session_wallet_uri" placeholder="https://wallet.example.com/authorize" />
+            <p>Used as the authorization redirect URI. Leave empty to use this gateway’s session callback.</p>
+          </div>
+          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'http_basic'">
+            <div class="ui toggle checkbox">
+              <input type="checkbox" v-model="upstream.forward_basic_auth_token">
+              <label>Forward Basic auth access token</label>
+            </div>
+            <div class="ui info message">
+              Forwards a bearer access token authorization header to the upstream
             </div>
           </div>
           <div class="field" v-if="upstream.authorize" :class="{ 'error': upstream.errors?.required_scopes }">
@@ -124,12 +147,12 @@
             </div>
           </div>
         </div>
-        <div ref="security" data-tab="security" class="ui bottom attached tab segment">
+      <div ref="security" data-tab="security" class="ui bottom attached tab segment">
           <h3>Mutual TLS</h3>
           <div class="field" :class="{ 'error': upstream.errors?.mtls_enabled }">
             <div class="ui toggle checkbox">
               <input type="checkbox" v-model="upstream.mtls_enabled">
-              <label>Enable mutual TLS to upstream</label>
+              <label>Enable mutual TLS toward upstream</label>
             </div>
           </div>
           <h3>Rate limiting</h3>
@@ -163,10 +186,28 @@
               <input type="number" v-model="upstream.rate_limit_memory_length" min="1" placeholder="50">
             </div>
           </div>
+          <h3>Noise cancelling</h3>
+          <div class="field">
+            <div class="ui toggle checkbox">
+              <input type="checkbox" v-model="upstream.noise_cancelling_enabled">
+              <label>Enable noise cancelling</label>
+            </div>
+          </div>
+          <div class="field" :class="{ 'error': upstream.errors?.openapi_spec }">
+            <label>OpenAPI specification (JSON or YAML)</label>
+            <input type="file" accept="application/json,application/yaml,text/yaml,.json,.yaml,.yml" @change="setOpenapiSpec">
+            <div class="ui info message">
+              The definition is used to train Phi and is not stored.
+              <span v-if="upstream.noise_cancelling_configured">A trained model is currently configured.</span>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="actions">
-        <button class="ui right floated violet button" type="submit">{{ action }}</button>
+      <div v-if="$slots.activity" ref="activity" data-tab="activity" class="ui bottom attached tab segment">
+        <slot v-if="activeTab === 'activity'" name="activity" />
+      </div>
+      <div class="actions" v-if="activeTab !== 'activity'">
+        <button class="ui right floated primary button" :class="{ loading: upstream.loading }" :disabled="upstream.loading" type="submit">{{ action }}</button>
       </div>
     </form>
   </div>
@@ -182,6 +223,7 @@ import TextEditor from '../../components/Forms/TextEditor.vue'
 export default {
   name: 'upstream-form',
   props: ['upstream', 'action'],
+  emits: ['submit', 'back'],
   components: {
     FormErrors,
     GatewayScopesField,
@@ -189,6 +231,7 @@ export default {
   },
   data () {
     return {
+      activeTab: 'general-configuration',
       nodeNames: [],
       forwardedTokenSignatureAlgorithms: Upstream.forwardedTokenSignatureAlgorithms,
       rateLimitTimeUnits: Upstream.rateLimitTimeUnits
@@ -210,6 +253,9 @@ export default {
     }
   },
   methods: {
+    submit () {
+      this.$emit('submit')
+    },
     back () {
       this.$emit('back')
     },
@@ -221,6 +267,10 @@ export default {
         this.upstream.uris.indexOf(uri),
         1
       )
+    },
+    async setOpenapiSpec ({ target }) {
+      const [file] = target.files
+      this.upstream.openapi_spec = file ? await file.text() : null
     },
     addScope () {
       this.upstream.required_scopes.push({ model: new Scope(), method: 'GET' })
@@ -239,6 +289,7 @@ export default {
     },
     openTab (e) {
       const tab = e.target.id
+      this.activeTab = tab
       Array.from(this.$refs.tabularMenu.getElementsByClassName('item')).forEach(e => {
         if (e.id == tab) {
           e.classList.add('active')

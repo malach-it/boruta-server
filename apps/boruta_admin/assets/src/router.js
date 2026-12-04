@@ -77,12 +77,14 @@ import ConfigurationFileUpload from "./views/Configuration/ConfigurationFileUplo
 import ErrorTemplateList from "./views/Configuration/ErrorTemplateList.vue";
 import EditBadRequestTemplate from "./views/Configuration/EditBadRequestTemplate.vue";
 import EditNotFoundTemplate from "./views/Configuration/EditNotFoundTemplate.vue";
+import EditUnauthorizedTemplate from "./views/Configuration/EditUnauthorizedTemplate.vue";
 import EditForbiddenTemplate from "./views/Configuration/EditForbiddenTemplate.vue";
 import EditInternalServerErrorTemplate from "./views/Configuration/EditInternalServerErrorTemplate.vue";
 
 import Dashboard from "./views/Dashboard.vue";
 import Requests from "./views/Dashboard/Requests.vue";
 import BusinessEvents from "./views/Dashboard/BusinessEvents.vue";
+import Tokens from "./views/Dashboard/Tokens.vue";
 
 const router = createRouter({
   history: createWebHistory(),
@@ -118,7 +120,11 @@ const router = createRouter({
           path: "/dashboard",
           name: "dashboard",
           component: Dashboard,
-          redirect: "/dashboard/requests",
+          redirect: () => ({
+            name: oauth.authorizedScopes.includes("logs:read:all")
+              ? "request-logs"
+              : "token-list",
+          }),
           children: [
             {
               path: "requests",
@@ -129,6 +135,11 @@ const router = createRouter({
               path: "business-events",
               name: "business-event-logs",
               component: BusinessEvents,
+            },
+            {
+              path: "tokens",
+              name: "token-list",
+              component: Tokens,
             },
           ],
         },
@@ -485,6 +496,11 @@ const router = createRouter({
               path: "edit-bad-request-template",
               name: "edit-bad-request-template",
               component: EditBadRequestTemplate,
+            },
+            {
+              path: "edit-unauthorized-template",
+              name: "edit-unauthorized-template",
+              component: EditUnauthorizedTemplate,
             },
             {
               path: "edit-forbidden-template",

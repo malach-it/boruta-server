@@ -10,7 +10,13 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
   use BorutaWeb, :controller
 
   import BorutaIdentityWeb.Authenticable,
-    only: [request_param: 1, get_user_session: 1]
+    only: [
+      request_param: 1,
+      identity_request_params: 1,
+      prepare_request_param: 1,
+      get_user_session: 1,
+      remove_user_session: 2
+    ]
 
   alias Boruta.ClientsAdapter
   alias Boruta.Oauth
@@ -23,23 +29,42 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
   alias Boruta.Openid.VerifiablePresentationResponse
   alias BorutaIdentity.Accounts
   alias BorutaIdentity.Accounts.Deliveries
+  alias BorutaIdentity.Accounts.Sessions
   alias BorutaIdentity.Accounts.User
   alias BorutaIdentity.Accounts.VerifiableCredentials
   alias BorutaIdentity.Accounts.VerifiablePresentations
   alias BorutaIdentity.IdentityProviders
   alias BorutaIdentity.IdentityProviders.IdentityProvider
   alias BorutaIdentity.ResourceOwners
+  alias BorutaIdentityWeb.MachineSession
   alias BorutaIdentityWeb.Router.Helpers, as: IdentityRoutes
   alias BorutaIdentityWeb.TemplateView
   alias BorutaWeb.PresentationServer
 
-  @public_response_types ["id_token", "code", "vp_token"]
-  @presentation_timeout 30_000
+  @siopv2_response_types ["id_token", "code"]
+  @public_response_types @siopv2_response_types ++ ["vp_token"]
+  @presentation_timeout 300_000
 
   def authorize(%Plug.Conn{} = conn, _params) do
-    current_user = conn.assigns[:current_user]
+    conn = conn |> put_unsigned_request() |> prepare_request_param()
 
-    conn = put_unsigned_request(conn)
+    {conn, current_user} =
+      case conn.assigns[:current_user] do
+        %User{account_type: "machine"} ->
+          case MachineSession.from_session_authorize(conn) do
+            nil ->
+              _ = Sessions.delete_session(get_user_session(conn))
+              {remove_user_session(conn, conn.query_params["client_id"]), nil}
+
+            user ->
+              {conn, user}
+          end
+
+        user ->
+          {conn, user}
+      end
+
+    conn = assign(conn, :current_user, current_user)
 
     with {:unchanged, conn} <- prompt_redirection(conn, current_user),
          {:unchanged, conn} <- max_age_redirection(conn, current_user),
@@ -49,9 +74,11 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
          {:unchanged, conn} <- preauthorize(conn, current_user) do
       redirect(conn,
         to:
-          IdentityRoutes.user_session_path(BorutaIdentityWeb.Endpoint, :new, %{
-            request: request_param(conn)
-          })
+          IdentityRoutes.user_session_path(
+            BorutaIdentityWeb.Endpoint,
+            :new,
+            identity_request_params(conn)
+          )
       )
     else
       {:preauthorized, conn} ->
@@ -60,35 +87,55 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
       {:preauthorize, conn} ->
         conn
 
-      {:authorize, conn} ->
-        conn
-
       {:redirected, conn} ->
         conn
     end
   end
 
   def authenticated?(conn, %{"code" => code}) do
+    case BorutaWeb.PresentationAuthorization.context(conn, code) do
+      {:ok, context} -> presentation_events(conn, code, context)
+      :error -> send_resp(conn, 401, "Invalid presentation authorization context.")
+    end
+  end
+
+  defp presentation_events(conn, code, context) do
     PresentationServer.start_presentation(code)
 
     conn =
       conn
       |> put_resp_header("content-type", "text/event-stream")
+      |> put_resp_header("cache-control", "no-store")
       |> send_chunked(200)
 
-    receive do
-      {:authenticated, redirect_uri} ->
-        chunk(conn, "event: authenticated\ndata: #{redirect_uri}\n\n")
+    result =
+      receive do
+        {:authenticated, redirect_uri, id_token} ->
+          result =
+            if context,
+              do: BorutaWeb.PresentationAuthorization.complete(conn, code, context, id_token),
+              else: {:ok, redirect_uri}
 
-      {:message, message} ->
-        chunk(conn, "event: message\ndata: #{message}\n\n")
-    after
-      @presentation_timeout ->
-        PresentationServer.cancel_presentation(code)
-        chunk(conn, "event: timeout\ndata: timeout\n\n")
+        case result do
+            {:ok, url} ->
+              chunk(conn, "event: authenticated\ndata: #{url}\n\n")
+
+            {:error, _} ->
+              chunk(conn, "event: message\ndata: Presentation authorization failed.\n\n")
+          end
+
+        {:message, message} ->
+          chunk(conn, "event: message\ndata: #{message}\n\n")
+      after
+        @presentation_timeout ->
+          PresentationServer.cancel_presentation(code)
+          chunk(conn, "event: timeout\ndata: timeout\n\n")
+      end
+
+    case result do
+      {:ok, streamed_conn} -> streamed_conn
+      {:error, _} -> conn
     end
-
-    conn
   end
 
   def public_client?(conn) do
@@ -99,19 +146,23 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     end
   end
 
-  defp public_client_request?(%Plug.Conn{
-         query_params: %{
-           "response_type" => response_type,
-           "client_metadata" => _client_metadata
-         }
-       }) do
-    response_type
-    |> String.split(" ")
-    |> List.first()
-    |> then(&(&1 in @public_response_types))
-  end
+  defp public_client_request?(
+         %Plug.Conn{
+           query_params: %{
+             "response_type" => _response_type,
+             "client_metadata" => _client_metadata
+           }
+         } = conn
+       ),
+       do: first_response_type(conn) in @public_response_types
 
   defp public_client_request?(_conn), do: false
+
+  defp first_response_type(%Plug.Conn{query_params: %{"response_type" => response_type}})
+       when is_binary(response_type),
+       do: response_type |> String.split(" ") |> List.first()
+
+  defp first_response_type(_conn), do: nil
 
   defp redirect_if_mfa_required(conn, current_user) do
     case ensure_mfa(conn, current_user) do
@@ -129,9 +180,7 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
                   IdentityRoutes.user_session_path(
                     BorutaIdentityWeb.Endpoint,
                     action,
-                    %{
-                      request: request_param(conn)
-                    }
+                    identity_request_params(conn)
                   )
               )
 
@@ -143,9 +192,11 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
               |> put_flash(:warning, reason)
               |> redirect(
                 to:
-                  IdentityRoutes.choose_session_path(BorutaIdentityWeb.Endpoint, :index, %{
-                    request: request_param(conn)
-                  })
+                  IdentityRoutes.choose_session_path(
+                    BorutaIdentityWeb.Endpoint,
+                    :index,
+                    identity_request_params(conn)
+                  )
               )
 
             {:redirected, conn}
@@ -155,7 +206,8 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
   defp ensure_mfa(%Plug.Conn{query_params: query_params} = conn, current_user) do
     identity_provider =
-      IdentityProviders.get_identity_provider_by_client_id(query_params["client_id"])
+      IdentityProviders.get_identity_provider_by_client_id(query_params["client_id"]) ||
+        IdentityProviders.get_identity_provider_by_client_id(ClientsAdapter.public!().id)
 
     totp_authenticated = (get_session(conn, :totp_authenticated) || %{})[get_user_session(conn)]
 
@@ -167,7 +219,7 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
   defp do_enforce_mfa(
          %IdentityProvider{enforce_totp: false, enforce_webauthn: false},
-         %User{totp_registered_at: nil},
+         %User{totp_registered_at: nil, webauthn_registered_at: nil},
          _totp_authenticated,
          _webauthn_authenticated
        ) do
@@ -270,9 +322,11 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
         conn =
           redirect(conn,
             to:
-              IdentityRoutes.user_session_path(BorutaIdentityWeb.Endpoint, :delete, %{
-                request: request_param(conn)
-              })
+              IdentityRoutes.user_session_path(
+                BorutaIdentityWeb.Endpoint,
+                :delete,
+                identity_request_params(conn)
+              )
           )
 
         {:redirected, conn}
@@ -310,9 +364,11 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     conn =
       redirect(conn,
         to:
-          IdentityRoutes.user_session_path(BorutaIdentityWeb.Endpoint, :delete, %{
-            request: request_param(conn)
-          })
+          IdentityRoutes.user_session_path(
+            BorutaIdentityWeb.Endpoint,
+            :delete,
+            identity_request_params(conn)
+          )
       )
 
     {:redirected, conn}
@@ -363,32 +419,60 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
   end
 
   defp do_authorize(conn, current_user) do
-    conn
-    |> delete_session(:preauthorizations)
-    |> Oauth.authorize(
-      resource_owner(conn, current_user),
-      __MODULE__
-    )
+    client_id = conn.query_params["client_id"]
+    scope = conn.query_params["scope"]
+    # TODO invert dependency
+    case initial_public_authorization?(conn, current_user) ||
+           Accounts.consented?(current_user, client_id, Oauth.Scope.split(scope)) do
+      true ->
+        conn
+        |> delete_session(:preauthorizations)
+        |> Oauth.authorize(
+          resource_owner(conn, current_user),
+          __MODULE__
+        )
+
+      false ->
+        case conn.query_params["prompt"] do
+          "none" ->
+            prompt_none_error(conn, conn.query_params, "User authorization is required.")
+
+          _ ->
+            redirect(conn,
+              to:
+                IdentityRoutes.user_consent_path(
+                  BorutaIdentityWeb.Endpoint,
+                  :index,
+                  identity_request_params(conn)
+                )
+            )
+        end
+    end
+  end
+
+  defp initial_public_authorization?(conn, current_user) do
+    if public_client_request?(conn) && is_nil(conn.query_params["code"]) do
+      case first_response_type(conn) do
+        response_type when response_type in @siopv2_response_types -> true
+        "vp_token" -> is_nil(current_user)
+        _ -> false
+      end
+    else
+      false
+    end
   end
 
   @impl Boruta.Oauth.AuthorizeApplication
   def preauthorize_success(conn, %AuthorizationSuccess{
-        sub: "did:" <> _key = sub,
+        sub: "did:" <> _key,
         response_types: response_types
       }) do
     case Enum.map(@public_response_types, &String.split(&1, " "))
          |> List.first()
-         |> Enum.member?(Enum.split(response_types, " ") |> List.first()) do
+         |> Enum.member?(List.first(response_types)) do
       true ->
-        Oauth.authorize(
-          conn,
-          %ResourceOwner{
-            sub: sub,
-            presentation_configuration:
-              VerifiablePresentations.public_presentation_configuration()
-          },
-          __MODULE__
-        )
+        current_user = conn.assigns[:current_user]
+        do_authorize(conn, current_user)
 
       false ->
         preauthorize_success(conn, :preauthorized)
@@ -406,21 +490,44 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
           :preauthorizations,
           Map.merge(preauthorizations, %{request_param(conn) => true})
         )
-        |> redirect(
+        |> preauthorize_redirect(
           to:
-            IdentityRoutes.user_consent_path(BorutaIdentityWeb.Endpoint, :index, %{
-              request: request_param(conn)
-            })
+            IdentityRoutes.user_consent_path(
+              BorutaIdentityWeb.Endpoint,
+              :index,
+              identity_request_params(conn)
+            )
         )
 
       false ->
         conn
-        |> redirect(
+        |> preauthorize_redirect(
           to:
-            IdentityRoutes.choose_session_path(BorutaIdentityWeb.Endpoint, :index, %{
-              request: request_param(conn)
-            })
+            IdentityRoutes.choose_session_path(
+              BorutaIdentityWeb.Endpoint,
+              :index,
+              identity_request_params(conn)
+            )
         )
+    end
+  end
+
+  defp preauthorize_redirect(conn, opts) do
+    with_session_capacity(conn, &redirect(&1, opts))
+  end
+
+  defp with_session_capacity(conn, next) do
+    client_id =
+      BorutaIdentityWeb.Authenticable.client_id_from_request(conn) ||
+        conn.query_params["client_id"]
+
+    case BorutaWeb.SessionCookie.clean_if_oversized(conn, client_id, request_param(conn)) do
+      {:ok, conn} ->
+        next.(conn)
+
+      {:error, _conn} ->
+        raise BorutaIdentity.Accounts.IdentityProviderError,
+              "Unprocessable request, session is too large."
     end
   end
 
@@ -437,13 +544,15 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
           "" ->
             authorize_error(conn, error)
 
-          request ->
+          _request ->
             conn
             |> redirect(
               to:
-                IdentityRoutes.choose_session_path(BorutaIdentityWeb.Endpoint, :index, %{
-                  request: request
-                })
+                IdentityRoutes.choose_session_path(
+                  BorutaIdentityWeb.Endpoint,
+                  :index,
+                  identity_request_params(conn)
+                )
             )
         end
     end
@@ -458,16 +567,14 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     client_id = query_params["client_id"]
     current_user = conn.assigns[:current_user]
 
-    :telemetry.execute(
-      [:authorization, :authorize, :success],
-      %{},
-      %{
-        type: response.type,
-        response_mode: response.response_mode,
-        expires_in: response.expires_in,
-        client_id: client_id,
-        current_user: current_user
-      }
+    emit_authorize_success_event(
+      response.type,
+      response.response_mode,
+      response.expires_in,
+      client_id,
+      current_user && current_user.id,
+      (response.code && response.code.scope) ||
+        (response.access_token && response.access_token.scope)
     )
 
     conn
@@ -483,6 +590,8 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
     template =
       IdentityProviders.get_identity_provider_template!(idp.id, :cross_device_presentation)
+
+    emit_code_authorize_success_event(response.code, response.response_mode)
 
     conn
     |> put_layout(false)
@@ -507,7 +616,7 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
         %Plug.Conn{} = conn,
         %SiopV2Response{response_mode: "direct_post"} = response
       ) do
-    # TODO log business event
+    emit_code_authorize_success_event(response.code, response.response_mode)
 
     conn
     |> redirect(
@@ -525,7 +634,7 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
         %Plug.Conn{} = conn,
         %VerifiablePresentationResponse{response_mode: "direct_post"} = response
       ) do
-    # TODO log business event
+    emit_code_authorize_success_event(response.code, response.response_mode)
 
     conn
     |> redirect(
@@ -548,7 +657,10 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     template =
       IdentityProviders.get_identity_provider_template!(idp.id, :cross_device_presentation)
 
+    emit_code_authorize_success_event(response.code, response.response_mode)
+
     conn
+    |> BorutaWeb.PresentationAuthorization.bind(response)
     |> put_layout(false)
     |> put_view(TemplateView)
     |> render("template.html",
@@ -583,18 +695,22 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
         case Deliveries.deliver_tx_code(identity_provider.backend, current_user, tx_code) do
           :ok ->
+            conn =
+              conn
+              |> delete_session(:session_chosen)
+              |> put_layout(false)
+              |> put_view(TemplateView)
+              |> render("template.html",
+                template: template,
+                assigns: %{
+                  resource_owner: response.code.resource_owner,
+                  credential_offer: response,
+                  code: response.code.value
+                }
+              )
+
+            emit_credential_offer_authorize_success_event(response)
             conn
-            |> delete_session(:session_chosen)
-            |> put_layout(false)
-            |> put_view(TemplateView)
-            |> render("template.html",
-              template: template,
-              assigns: %{
-                resource_owner: response.code.resource_owner,
-                credential_offer: response,
-                code: response.code.value
-              }
-            )
 
           {:error, _error} ->
             {:error, :bad_request}
@@ -627,18 +743,22 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
             :credential_offer
           )
 
+        conn =
+          conn
+          |> delete_session(:session_chosen)
+          |> put_layout(false)
+          |> put_view(TemplateView)
+          |> render("template.html",
+            template: template,
+            assigns: %{
+              resource_owner: response.code.resource_owner,
+              credential_offer: response,
+              code: response.code.value
+            }
+          )
+
+        emit_credential_offer_authorize_success_event(response)
         conn
-        |> delete_session(:session_chosen)
-        |> put_layout(false)
-        |> put_view(TemplateView)
-        |> render("template.html",
-          template: template,
-          assigns: %{
-            resource_owner: response.code.resource_owner,
-            credential_offer: response,
-            code: response.code.value
-          }
-        )
 
       nil ->
         raise BorutaIdentity.Accounts.IdentityProviderError,
@@ -664,9 +784,11 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     |> delete_authentication_sessions()
     |> redirect(
       to:
-        IdentityRoutes.user_session_path(BorutaIdentityWeb.Endpoint, :new, %{
-          request: request_param(conn)
-        })
+        IdentityRoutes.user_session_path(
+          BorutaIdentityWeb.Endpoint,
+          :new,
+          identity_request_params(conn)
+        )
     )
   end
 
@@ -717,6 +839,45 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
     )
   end
 
+  defp emit_credential_offer_authorize_success_event(%CredentialOfferResponse{code: code}) do
+    emit_code_authorize_success_event(code, nil)
+  end
+
+  defp emit_code_authorize_success_event(code, response_mode) do
+    expires_in =
+      case code.expires_at do
+        expires_at when is_integer(expires_at) ->
+          max(expires_at - System.system_time(:second), 0)
+
+        _expires_at ->
+          nil
+      end
+
+    emit_authorize_success_event(
+      code.type,
+      response_mode,
+      expires_in,
+      code.client && code.client.id,
+      code.sub,
+      code.scope
+    )
+  end
+
+  defp emit_authorize_success_event(type, response_mode, expires_in, client_id, sub, scope) do
+    :telemetry.execute(
+      [:authorization, :authorize, :success],
+      %{},
+      %{
+        type: type,
+        response_mode: response_mode,
+        expires_in: expires_in,
+        client_id: client_id,
+        sub: sub,
+        scope: scope
+      }
+    )
+  end
+
   defp login_expired?(current_user, max_age) do
     now = DateTime.utc_now() |> DateTime.to_unix()
 
@@ -749,34 +910,26 @@ defmodule BorutaWeb.Oauth.AuthorizeController do
 
   defp resource_owner(conn, current_user) do
     current_user = current_user || %User{}
-
-    anonymous_sub =
-      case conn.query_params["client_id"] do
-        "did:" <> _key = did ->
-          did
-
-        _ ->
-          case conn.query_params["client_metadata"] do
-            nil -> nil
-            _ -> "unknown"
-          end
-      end
-
-    scope =
-      case conn.query_params["scope"] do
-        nil -> ""
-        scope -> scope
-      end
+    scope = conn.query_params["scope"] || ""
 
     %ResourceOwner{
-      sub: current_user.id || anonymous_sub,
+      sub: machine_sub(current_user) || resource_owner_sub(current_user) || public_sub(conn),
       username: current_user.username,
       last_login_at: current_user.last_login_at,
-      extra_claims:
-        Map.merge(ResourceOwners.metadata(current_user, scope), current_user.federated_metadata),
+      blocked: current_user.blocked,
+      extra_claims: ResourceOwners.extra_claims(current_user, scope),
       authorization_details: VerifiableCredentials.authorization_details(current_user, scope),
       credential_configuration: VerifiableCredentials.credential_configuration(current_user),
       presentation_configuration: VerifiablePresentations.presentation_configuration(current_user)
     }
+  end
+
+  defp machine_sub(%User{account_type: "machine", uid: "did:" <> _key = did}), do: did
+  defp machine_sub(_user), do: nil
+
+  defp resource_owner_sub(user), do: user.id
+
+  defp public_sub(conn) do
+    if public_client_request?(conn), do: conn.query_params["client_id"]
   end
 end

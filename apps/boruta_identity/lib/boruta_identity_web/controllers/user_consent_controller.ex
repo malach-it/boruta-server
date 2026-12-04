@@ -6,6 +6,7 @@ defmodule BorutaIdentityWeb.UserConsentController do
   import BorutaIdentityWeb.Authenticable,
     only: [client_id_from_request: 1, scope_from_request: 1, after_sign_in_path: 1]
 
+  alias Boruta.Oauth.Scope
   alias BorutaIdentity.Accounts
   alias BorutaIdentityWeb.ErrorHelpers
   alias BorutaIdentityWeb.TemplateView
@@ -21,19 +22,53 @@ defmodule BorutaIdentityWeb.UserConsentController do
   end
 
   def consent(conn, params) do
+    scope = scope_from_request(conn)
     client_id = client_id_from_request(conn)
-    current_user = conn.assigns[:current_user]
 
-    consent_params = %{
-      client_id: client_id,
-      scopes: params["scopes"] || []
-    }
+    with submitted_scopes when is_list(submitted_scopes) <- params["scopes"],
+         true <- Enum.all?(submitted_scopes, &(is_binary(&1) and &1 != "")) do
+      current_user = conn.assigns[:current_user]
+      requested_scopes = Scope.split(scope)
 
-    Accounts.consent(conn, client_id, current_user, consent_params, __MODULE__)
+      consent_params = %{client_id: client_id, scopes: submitted_scopes}
+
+      Accounts.consent(
+        conn,
+        client_id,
+        current_user,
+        requested_scopes,
+        consent_params,
+        __MODULE__
+      )
+    else
+      _ ->
+        current_user = conn.assigns[:current_user]
+
+        Accounts.initialize_consent(conn, client_id, current_user, scope, __MODULE__)
+    end
   end
 
   @impl BorutaIdentity.Accounts.ConsentApplication
+  def consent_initialized(conn, client, [], template) do
+    current_user = conn.assigns[:current_user]
+
+    conn
+    |> put_layout(false)
+    |> put_flash(:warning, "Scope list is empty.")
+    |> put_view(TemplateView)
+    |> render("template.html",
+      template: template,
+      assigns: %{
+        scopes: [],
+        client: client,
+        current_user: current_user
+      }
+    )
+  end
+
   def consent_initialized(conn, client, scopes, template) do
+    current_user = conn.assigns[:current_user]
+
     conn
     |> put_layout(false)
     |> put_view(TemplateView)
@@ -41,7 +76,8 @@ defmodule BorutaIdentityWeb.UserConsentController do
       template: template,
       assigns: %{
         scopes: scopes,
-        client: client
+        client: client,
+        current_user: current_user
       }
     )
   end
@@ -61,7 +97,7 @@ defmodule BorutaIdentityWeb.UserConsentController do
       %{},
       %{
         client_id: client_id,
-        sub: current_user.uid,
+        sub: current_user.id,
         backend: current_user.backend,
         scopes: scopes
       }
@@ -82,7 +118,7 @@ defmodule BorutaIdentityWeb.UserConsentController do
       %{},
       %{
         client_id: client_id,
-        sub: current_user.uid,
+        sub: current_user.id,
         backend: current_user.backend,
         scopes: Ecto.Changeset.get_field(changeset, :scopes),
         message: message

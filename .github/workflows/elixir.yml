@@ -12,7 +12,7 @@ jobs:
   static_code_analysis:
     name: Static Code Analysis
     runs-on: ubuntu-22.04
-    container: elixir:1.15.8-otp-26
+    container: elixir:1.20-otp-29
     steps:
       - name: Cancel Previous Runs
         uses: styfle/cancel-workflow-action@0.11.0
@@ -24,13 +24,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.91.1
+
       - name: Retrieve Cached Dependencies
         uses: actions/cache@v3
         id: mix-cache
         with:
-          path: |
-            deps
-            _build
+          path: deps
           key: ${{ runner.os }}-${{ hashFiles('mix.lock') }}
 
             # - name: Check Code Format
@@ -38,6 +39,8 @@ jobs:
 
       - name: Elixir prerequisites
         run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential
           mix local.rebar --force
           mix local.hex --force
           mix deps.get
@@ -52,11 +55,14 @@ jobs:
           #   run: mix dialyzer
 
   unit_tests:
-    name: Unit Tests
+    name: Unit Tests (${{ matrix.elixir_image }})
     runs-on: ubuntu-22.04
-    container: elixir:1.15.8-otp-26
+    container: ${{ matrix.elixir_image }}
     strategy:
       fail-fast: false
+      matrix:
+        elixir_image:
+          - elixir:1.20-otp-29
 
     services:
       postgres:
@@ -80,17 +86,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.91.1
+
       - name: Retrieve Cached Dependencies
         uses: actions/cache@v3
         id: mix-cache
         with:
-          path: |
-            deps
-            _build
-          key: ${{ runner.os }}-${{ hashFiles('mix.lock') }}
+          path: deps
+          key: ${{ runner.os }}-${{ matrix.elixir_image }}-${{ hashFiles('mix.lock') }}
 
       - name: Elixir prerequisites
         run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential
           mix local.rebar --force
           mix local.hex --force
           mix deps.get

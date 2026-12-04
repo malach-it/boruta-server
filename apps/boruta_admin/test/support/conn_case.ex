@@ -19,6 +19,8 @@ defmodule BorutaAdminWeb.ConnCase do
 
   import BorutaIdentity.AccountsFixtures
 
+  alias BorutaAdmin.IdentityFactory
+  alias BorutaAuth.Repo, as: AuthRepo
   alias Ecto.Adapters.SQL.Sandbox
 
   using do
@@ -38,14 +40,14 @@ defmodule BorutaAdminWeb.ConnCase do
   setup tags do
     :ok = Sandbox.checkout(BorutaAdmin.Repo)
     :ok = Sandbox.checkout(BorutaAuth.Repo)
-    :ok = Sandbox.checkout(BorutaGateway.Repo)
+    :ok = Sandbox.checkout(BorutaGateway.Repo.repo())
     :ok = Sandbox.checkout(BorutaIdentity.Repo)
     :ok = Sandbox.checkout(BorutaWeb.Repo)
 
     unless tags[:async] do
       Sandbox.mode(BorutaAuth.Repo, {:shared, self()})
       Sandbox.mode(BorutaAdmin.Repo, {:shared, self()})
-      Sandbox.mode(BorutaGateway.Repo, {:shared, self()})
+      Sandbox.mode(BorutaGateway.Repo.repo(), {:shared, self()})
       Sandbox.mode(BorutaIdentity.Repo, {:shared, self()})
       Sandbox.mode(BorutaWeb.Repo, {:shared, self()})
     end
@@ -76,7 +78,7 @@ defmodule BorutaAdminWeb.ConnCase do
 
   def authorized_params(conn, scopes) do
     token =
-      Boruta.Factory.insert(
+      BorutaAdmin.Factory.insert(
         :token,
         type: "access_token",
         scope: Enum.join(scopes, " ")
@@ -87,12 +89,29 @@ defmodule BorutaAdminWeb.ConnCase do
     [conn: conn]
   end
 
+  def insert_token_search_user(attrs \\ []) do
+    backend =
+      :backend
+      |> IdentityFactory.build()
+      |> AuthRepo.insert!()
+
+    user =
+      :user
+      |> IdentityFactory.build(attrs)
+      |> Map.put(:backend, nil)
+      |> Map.put(:backend_id, backend.id)
+      |> Map.put(:account_type, "internal")
+      |> AuthRepo.insert!()
+
+    %{user | backend: backend}
+  end
+
   def user_authorized_params(conn, scopes) do
     %{id: sub} = user_fixture()
     resource_owner = %Boruta.Oauth.ResourceOwner{sub: sub}
 
     token =
-      Boruta.Factory.insert(:token,
+      BorutaAdmin.Factory.insert(:token,
         type: "access_token",
         scope: Enum.join(scopes, " "),
         sub: resource_owner.sub
