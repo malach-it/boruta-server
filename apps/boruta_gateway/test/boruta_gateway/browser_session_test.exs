@@ -47,6 +47,132 @@ defmodule BorutaGateway.BrowserSessionTest do
     assert :ok = BrowserSession.prepare("GET /private HTTP/1.1\r\nHost: example.com\r\n", "https")
   end
 
+  for pkce <- [true, false] do
+    @pkce pkce
+    test "forwards a bound authorization code to the upstream with PKCE set to #{pkce}" do
+      alias Boruta.Oauth
+      alias BorutaGateway.Authorization
+      alias BorutaGateway.Upstreams.Upstream
+
+      redirect_uri = "https://example.com/private/oauth/callback"
+
+      {:ok, client} =
+        Boruta.Ecto.Admin.create_client(%{
+          redirect_uris: [redirect_uri],
+          supported_grant_types: ["authorization_code"],
+          confidential: not @pkce,
+          pkce: @pkce
+        })
+
+      upstream = %Upstream{
+        id: Ecto.UUID.generate(),
+        authorize: true,
+        authorization_type: "oauth_session",
+        oauth_session_flow: "authorization_code",
+        oauth_session_client_id: client.id,
+        oauth_session_redirect_uri: redirect_uri
+      }
+
+      target = "/private?view=full"
+      request = "GET #{target} HTTP/1.1\r\nHost: example.com\r\n"
+
+      assert {:browser_response, login} =
+               Authorization.authorize(request, "GET", upstream, "https")
+
+      [_, location] = Regex.run(~r/Location: ([^\r\n]+)/, login)
+      [_, cookie] = Regex.run(~r/boruta_gateway_session=([^;]+)/, login)
+      params = URI.decode_query(URI.parse(location).query)
+
+      assert %{"response_type" => "code", "redirect_uri" => ^redirect_uri, "state" => state} =
+               params
+
+      %{code_verifier: verifier} = BrowserSession.decode_session(cookie)
+
+      if @pkce do
+        assert params["code_challenge_method"] == "S256"
+
+        assert params["code_challenge"] ==
+                 Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false)
+
+        refute location =~ verifier
+      else
+        assert verifier == nil
+        refute Map.has_key?(params, "code_challenge")
+      end
+
+      assert {:ok, %{code: code}} =
+               Oauth.Authorization.token(%Oauth.CodeRequest{
+                 client_id: client.id,
+                 redirect_uri: redirect_uri,
+                 state: state,
+                 resource_owner: %Oauth.ResourceOwner{sub: "did:key:gateway-test"},
+                 code_challenge: params["code_challenge"],
+                 code_challenge_method: params["code_challenge_method"]
+               })
+
+      callback = fn path, state ->
+        query = URI.encode_query(%{code: code.value, state: state})
+
+        "GET #{path}?#{query} HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{cookie}\r\n"
+      end
+
+      for invalid <- [
+            callback.("/private/oauth/callback", "gateway-code.wrong"),
+            callback.("/private", state)
+          ] do
+        assert {:browser_response, "HTTP/1.1 400" <> _} =
+                 Authorization.authorize(invalid, "GET", upstream, "https")
+      end
+
+      valid = callback.("/private/oauth/callback", state)
+
+      assert {:browser_response, "HTTP/1.1 400" <> _} =
+               Authorization.authorize(
+                 valid,
+                 "GET",
+                 %{upstream | id: Ecto.UUID.generate()},
+                 "https"
+               )
+
+      assert {:ok, {:oauth_code_callback, ^target, ^verifier, nil}} =
+               Authorization.authorize(valid, "GET", upstream, "https")
+
+      # The upstream can still redeem the code after the gateway authorizes forwarding.
+      assert {:ok, %{token: access_token}} =
+               Oauth.Authorization.token(%Oauth.AuthorizationCodeRequest{
+                 client_id: client.id,
+                 redirect_uri: redirect_uri,
+                 code: code.value,
+                 code_verifier: verifier || "",
+                 client_authentication: %{type: "basic", value: client.secret}
+               })
+
+      assert {:browser_response, "HTTP/1.1 400" <> _} =
+               Authorization.authorize(valid, "GET", upstream, "https")
+
+      assert {:ok, authorized} =
+               Authorization.authorize(
+                 request <> "Authorization: Bearer #{access_token.value}\r\n",
+                 "GET",
+                 upstream,
+                 "https"
+               )
+
+      assert authorized.value == access_token.value
+
+      encoded = Base.url_encode64(access_token.value, padding: false)
+
+      session_request =
+        request <>
+          "Cookie: boruta_gateway_session=#{cookie}; boruta_gateway_access_token=#{encoded}\r\n"
+
+      assert {:ok, authorized} =
+               Authorization.authorize(session_request, "GET", upstream, "https")
+
+      assert authorized.value == access_token.value
+    end
+  end
+
   test "unprotected endpoints do not initiate login" do
     assert {:ok, nil} =
              BorutaGateway.Authorization.authorize(

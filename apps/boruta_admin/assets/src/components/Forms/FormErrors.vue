@@ -30,6 +30,8 @@ const labels = {
   'mtls_enabled': 'Mutual TLS',
   'name': 'Name',
   'oauth_session_flow': 'Session authentication flow',
+  'oauth_session_client_id': 'OAuth client ID',
+  'oauth_session_redirect_uri': 'Redirect URI',
   'oauth_session_wallet_uri': 'Wallet URI',
   'password_hashing_opts': 'Password hashing options',
   'redirect_uris': 'Redirect URIs',

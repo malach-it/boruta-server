@@ -723,6 +723,180 @@ defmodule BorutaGateway.RequestsIntegrationTest do
       end)
     end
 
+    for flow <- ["authorization_code", "hybrid_code_id_token"] do
+      @callback_flow flow
+      test "forwards the #{flow} callback and the gateway-generated PKCE verifier" do
+        alias Boruta.Oauth
+        alias BorutaGateway.Authorization.OauthSession
+
+        previous = Application.get_env(:boruta_gateway, :session_secret_key_base)
+        Application.put_env(:boruta_gateway, :session_secret_key_base, String.duplicate("s", 64))
+
+        on_exit(fn ->
+          if previous,
+            do: Application.put_env(:boruta_gateway, :session_secret_key_base, previous),
+            else: Application.delete_env(:boruta_gateway, :session_secret_key_base)
+        end)
+
+        {:ok, listener} =
+          :gen_tcp.listen(0, [:binary, {:packet, :raw}, {:active, false}, {:ip, {127, 0, 0, 1}}])
+
+        on_exit(fn -> :gen_tcp.close(listener) end)
+        {:ok, {_address, gateway_port}} = :inet.sockname(listener)
+        authority = "127.0.0.1:#{gateway_port}"
+        redirect_uri = "http://#{authority}/code-flow/callback"
+
+        {:ok, client} =
+          Admin.create_client(%{
+            redirect_uris: [redirect_uri],
+            supported_grant_types: ["authorization_code"],
+            confidential: false,
+            pkce: true
+          })
+
+        parent = self()
+
+        with_upstream_server(
+          fn request ->
+            send(parent, {:upstream_callback, request})
+            response_body("Callback accepted", content_type: "text/plain")
+          end,
+          fn port ->
+            upstream = %Upstream{
+              id: Ecto.UUID.generate(),
+              scheme: "http",
+              host: "127.0.0.1",
+              port: port,
+              uris: ["/code-flow"],
+              authorize: true,
+              authorization_type: "oauth_session",
+              oauth_session_flow: @callback_flow,
+              oauth_session_client_id: client.id,
+              oauth_session_redirect_uri: redirect_uri,
+              strip_uri: true
+            }
+
+            start_supervised!(
+              {HttpGateway,
+               listen_socket: listener, match_function: fn _, ["code-flow" | _] -> upstream end}
+            )
+
+            login =
+              raw_gateway_request(
+                "GET /code-flow/private?view=full HTTP/1.1\r\nHost: #{authority}\r\n\r\n",
+                gateway_port
+              )
+
+            assert login =~ "HTTP/1.1 302 Found"
+            [_, location] = Regex.run(~r/Location: ([^\r\n]+)/, login)
+            [_, cookie] = Regex.run(~r/boruta_gateway_session=([^;]+)/, login)
+            params = URI.decode_query(URI.parse(location).query)
+            %{code_verifier: verifier, nonce: nonce} = OauthSession.decode_session(cookie)
+            hybrid? = @callback_flow == "hybrid_code_id_token"
+
+            request_params = %{
+              client_id: client.id,
+              redirect_uri: redirect_uri,
+              state: params["state"],
+              resource_owner: %Oauth.ResourceOwner{sub: Ecto.UUID.generate()},
+              code_challenge: params["code_challenge"],
+              code_challenge_method: params["code_challenge_method"]
+            }
+
+            request =
+              if hybrid? do
+                assert params["response_type"] == "code id_token"
+                assert params["response_mode"] == "fragment"
+                assert params["scope"] == "openid"
+                assert params["nonce"] == nonce
+                assert is_binary(nonce)
+
+                bridge =
+                  raw_gateway_request(
+                    "GET /code-flow/callback HTTP/1.1\r\n" <>
+                      "Host: #{authority}\r\nCookie: boruta_gateway_session=#{cookie}\r\n\r\n",
+                    gateway_port
+                  )
+
+                assert bridge =~ "HTTP/1.1 200 OK"
+                assert bridge =~ "form-action 'self'"
+                assert bridge =~ ~s(src="/__implicit/hybrid-callback.js")
+
+                struct!(
+                  Oauth.HybridRequest,
+                  Map.merge(request_params, %{
+                    response_types: ["code", "id_token"],
+                    nonce: nonce,
+                    scope: "openid"
+                  })
+                )
+              else
+                assert params["response_type"] == "code"
+                assert nonce == nil
+                struct!(Oauth.CodeRequest, request_params)
+              end
+
+            assert {:ok, %{code: code} = tokens} = Oauth.Authorization.token(request)
+
+            {method, body, extra_headers} =
+              if hybrid? do
+                response_url =
+                  tokens
+                  |> Oauth.AuthorizeResponse.from_tokens(request)
+                  |> Oauth.AuthorizeResponse.redirect_to_url()
+
+                assert %{"id_token" => id_token} =
+                         URI.decode_query(URI.parse(response_url).fragment)
+
+                body = URI.encode_query(%{id_token: id_token})
+
+                {"POST", body,
+                 "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{byte_size(body)}\r\n"}
+              else
+                {"GET", "", ""}
+              end
+
+            query = URI.encode_query(%{code: code.value, state: params["state"]})
+
+            callback =
+              raw_gateway_request(
+                "#{method} /code-flow/callback?#{query} HTTP/1.1\r\n" <>
+                  "Host: #{authority}\r\nCookie: boruta_gateway_session=#{cookie}; app=keep\r\n" <>
+                  "X-Boruta-Code-Verifier: spoofed\r\nX-Boruta-Return-To: /spoofed\r\n" <>
+                  "X-Boruta-Nonce: spoofed\r\n#{extra_headers}\r\n#{body}",
+                gateway_port
+              )
+
+            assert callback =~ "HTTP/1.1 200 OK"
+            assert_receive {:upstream_callback, request}
+            assert request =~ "#{method} /callback?#{query} HTTP/1.1"
+            assert request =~ "X-Boruta-Code-Verifier: #{verifier}"
+            assert request =~ "X-Boruta-Return-To: /code-flow/private?view=full"
+            assert request =~ "app=keep"
+            refute request =~ "spoofed"
+            refute request =~ "boruta_gateway_session"
+
+            if hybrid? do
+              assert request =~ "X-Boruta-Nonce: #{nonce}"
+              assert raw_response_body(request) == body
+
+              assert {:ok, %{id_token: %{value: id_token}}} =
+                       Oauth.Authorization.token(%Oauth.AuthorizationCodeRequest{
+                         client_id: client.id,
+                         redirect_uri: redirect_uri,
+                         code: code.value,
+                         code_verifier: verifier
+                       })
+
+              assert {:ok, %{"nonce" => ^nonce}} = Joken.peek_claims(id_token)
+            else
+              refute request =~ "X-Boruta-Nonce:"
+            end
+          end
+        )
+      end
+    end
+
     test "returns authorization header with introspected token when authorized", %{
       access_token: access_token
     } do
@@ -1524,6 +1698,7 @@ defmodule BorutaGateway.RequestsIntegrationTest do
       Task.async(fn ->
         {:ok, socket} = :gen_tcp.accept(listen_socket)
         {:ok, request} = :gen_tcp.recv(socket, 0, 1_000)
+        request = complete_upstream_request(socket, request)
         :ok = :gen_tcp.send(socket, response_fun.(request))
         :gen_tcp.close(socket)
         :gen_tcp.close(listen_socket)
@@ -1538,9 +1713,20 @@ defmodule BorutaGateway.RequestsIntegrationTest do
     end
   end
 
-  defp raw_gateway_request(request) do
+  defp complete_upstream_request(socket, request) do
+    with [headers, body] <- String.split(request, "\r\n\r\n", parts: 2),
+         [_, content_length] <- Regex.run(~r/^content-length: (\d+)\r?$/im, headers),
+         remaining when remaining > 0 <- String.to_integer(content_length) - byte_size(body) do
+      {:ok, rest} = :gen_tcp.recv(socket, remaining, 1_000)
+      request <> rest
+    else
+      _ -> request
+    end
+  end
+
+  defp raw_gateway_request(request, port \\ 7777) do
     {:ok, socket} =
-      :gen_tcp.connect(~c"localhost", 7777, [:binary, {:packet, :raw}, {:active, false}], 1_000)
+      :gen_tcp.connect(~c"localhost", port, [:binary, {:packet, :raw}, {:active, false}], 1_000)
 
     :ok = :gen_tcp.send(socket, request)
     response = recv_all(socket, "")

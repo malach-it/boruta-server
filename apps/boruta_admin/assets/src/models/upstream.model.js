@@ -21,6 +21,8 @@ const defaults = {
   authorization_type: 'oauth_bearer',
   oauth_session_flow: 'verifiable_presentation',
   oauth_session_wallet_uri: null,
+  oauth_session_client_id: null,
+  oauth_session_redirect_uri: null,
   forward_basic_auth_token: false,
   error_content_type: 'application/json',
   forbidden_response: defaultForbiddenResponse,
@@ -66,6 +68,8 @@ const assign = {
   authorization_type: function ({ authorization_type }) { this.authorization_type = authorization_type },
   oauth_session_flow: function ({ oauth_session_flow }) { this.oauth_session_flow = oauth_session_flow },
   oauth_session_wallet_uri: function ({ oauth_session_wallet_uri }) { this.oauth_session_wallet_uri = oauth_session_wallet_uri },
+  oauth_session_client_id: function ({ oauth_session_client_id }) { this.oauth_session_client_id = oauth_session_client_id },
+  oauth_session_redirect_uri: function ({ oauth_session_redirect_uri }) { this.oauth_session_redirect_uri = oauth_session_redirect_uri },
   required_scopes: function ({ required_scopes }) {
     this.required_scopes = Object.keys(required_scopes).flatMap((method) => {
       return required_scopes[method].map(name => ({ model: new Scope({ name }), method: method }))
@@ -146,6 +150,8 @@ class Upstream {
       authorization_type,
       oauth_session_flow,
       oauth_session_wallet_uri,
+      oauth_session_client_id,
+      oauth_session_redirect_uri,
       forward_basic_auth_token,
       required_scopes,
       error_content_type,
@@ -184,6 +190,8 @@ class Upstream {
       authorization_type,
       oauth_session_flow,
       oauth_session_wallet_uri,
+      oauth_session_client_id,
+      oauth_session_redirect_uri,
       forward_basic_auth_token,
       error_content_type,
       forbidden_response,

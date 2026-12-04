@@ -806,6 +806,20 @@ defmodule BorutaGateway.HttpGateway do
     transform_header(payload, upstream, false)
   end
 
+  defp transform_header(payload, upstream, {:oauth_code_callback, target, verifier, nonce}) do
+    payload =
+      payload
+      |> OauthSession.strip_cookie()
+      |> reject_headers(["authorization"])
+      |> transform_header(upstream, false)
+      |> put_header("X-Boruta-Return-To", target)
+
+    payload =
+      if verifier, do: put_header(payload, "X-Boruta-Code-Verifier", verifier), else: payload
+
+    if nonce, do: put_header(payload, "X-Boruta-Nonce", nonce), else: payload
+  end
+
   defp transform_header(
          payload,
          %Upstream{forward_basic_auth_token: true} = upstream,
@@ -933,7 +947,10 @@ defmodule BorutaGateway.HttpGateway do
       "proxy-authorization",
       "te",
       "trailer",
-      "upgrade"
+      "upgrade",
+      "x-boruta-return-to",
+      "x-boruta-code-verifier",
+      "x-boruta-nonce"
     ]
 
     rejected_headers =

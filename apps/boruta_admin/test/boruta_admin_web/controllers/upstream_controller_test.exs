@@ -247,6 +247,36 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
       assert json_response(invalid, 422)["errors"]["oauth_session_wallet_uri"]
     end
 
+    for flow <- ["authorization_code", "hybrid_code_id_token"] do
+      @upstream_code_flow flow
+      @tag authorized: ["upstreams:manage:all"]
+      test "saves the upstream #{flow} settings", %{conn: conn, upstream: upstream} do
+        path = Routes.admin_upstream_path(conn, :update, upstream)
+        client_id = Ecto.UUID.generate()
+        redirect_uri = "https://gateway.example/app/oauth/callback"
+
+        flow = @upstream_code_flow
+
+        attrs = %{
+          authorization_type: "oauth_session",
+          oauth_session_flow: flow,
+          oauth_session_client_id: client_id,
+          oauth_session_redirect_uri: redirect_uri
+        }
+
+        assert %{
+                 "oauth_session_flow" => ^flow,
+                 "oauth_session_client_id" => ^client_id,
+                 "oauth_session_redirect_uri" => ^redirect_uri
+               } = json_response(put(conn, path, upstream: attrs), 200)["data"]
+
+        assert %{"oauth_session_redirect_uri" => ^redirect_uri} =
+                 json_response(get(conn, Routes.admin_upstream_path(conn, :show, upstream)), 200)[
+                   "data"
+                 ]
+      end
+    end
+
     @tag authorized: ["upstreams:manage:all"]
     test "renders upstream when data is valid", %{
       conn: conn,

@@ -4,10 +4,13 @@ defmodule BorutaGateway.Authorization.OauthSession do
 
   alias Plug.Conn.Cookies
   alias BorutaAuth.GatewaySession
+  alias __MODULE__.CodeGrant
   @cookie "boruta_gateway_session"
   @access_cookie "boruta_gateway_access_token"
   @callback_path "/__implicit/callback"
   @callback_script_path @callback_path <> ".js"
+  @hybrid_script_path "/__implicit/hybrid-callback.js"
+  @code_flows ["authorization_code", "hybrid_code_id_token"]
 
   defdelegate encode_session(session), to: BorutaAuth.GatewaySession, as: :encode
   defdelegate decode_session(value), to: BorutaAuth.GatewaySession, as: :decode
@@ -62,6 +65,8 @@ defmodule BorutaGateway.Authorization.OauthSession do
       [_, @callback_path, _] -> response(405, [{"Allow", "GET"}])
       ["GET", @callback_script_path, _] -> callback_script()
       [_, @callback_script_path, _] -> response(405, [{"Allow", "GET"}])
+      ["GET", @hybrid_script_path, _] -> hybrid_callback_script()
+      [_, @hybrid_script_path, _] -> response(405, [{"Allow", "GET"}])
       ["POST", "/__implicit/revoke", _] -> revoke(header, scheme)
       [_, "/__implicit/revoke", _] -> response(405, [{"Allow", "POST"}])
       _ -> :ok
@@ -110,75 +115,62 @@ defmodule BorutaGateway.Authorization.OauthSession do
   defp session_header(header, _session, _origin), do: header
 
   defp validate_session_client({:ok, token} = result, true, upstream) do
-    if token.client.id == Boruta.ClientsAdapter.public!().id,
+    if token.client.id == session_client_id(upstream),
       do: result,
       else: BorutaGateway.Authorization.Helpers.unauthorized(upstream, nil)
   end
 
   defp validate_session_client(result, _cookie_authorized?, _upstream), do: result
 
+  defp session_client_id(%{
+         oauth_session_flow: flow,
+         oauth_session_client_id: id
+       })
+       when flow in @code_flows,
+       do: id
+
+  defp session_client_id(_upstream), do: Boruta.ClientsAdapter.public!().id
+
   defp begin_login(header, method, upstream, origin, scheme, return_to \\ nil) do
     [_, request_target | _] = String.split(header, " ", parts: 3)
     target = return_to || request_target
 
-    if origin && String.starts_with?(target, "/") && !String.starts_with?(target, "//") &&
-         upstream.oauth_session_flow in [
-           "implicit",
-           "verifiable_presentation",
-           "wallet_initiated_presentation"
-         ] do
-      client = Boruta.ClientsAdapter.public!()
-      state = GatewaySession.new_state(upstream.oauth_session_flow)
+    with true <- is_binary(origin) && local_target?(target),
+         client_id when is_binary(client_id) <- session_client_id(upstream),
+         {:ok, callback_uri, authorization_params, code_verifier} <-
+           login_request(upstream, client_id, origin) do
+      flow = upstream.oauth_session_flow
+
+      state =
+        if flow in @code_flows,
+          do: CodeGrant.new_state(),
+          else: GatewaySession.new_state(flow)
 
       scopes =
         Map.get(upstream.required_scopes, method, []) ++
           Map.get(upstream.required_scopes, "*", [])
+
+      scopes = if flow == "hybrid_code_id_token", do: Enum.uniq(["openid" | scopes]), else: scopes
 
       id =
         encode_session(%{
           state: state,
           target: target,
           origin: origin,
-          client_id: client.id,
-          relying_party_redirect_uri: origin <> @callback_path,
-          oauth_session_flow: upstream.oauth_session_flow,
+          client_id: client_id,
+          upstream_id: upstream.id,
+          relying_party_redirect_uri: callback_uri,
+          oauth_session_flow: flow,
           oauth_session_wallet_uri: upstream.oauth_session_wallet_uri,
+          code_verifier: code_verifier,
+          nonce: authorization_params[:nonce],
           scope: Enum.join(scopes, " ")
         })
 
-      params =
-        %{
-          client_id: client.id,
-          scope: Enum.join(scopes, " "),
-          state: state
-        }
-
-      params =
-        case upstream.oauth_session_flow do
-          "implicit" ->
-            Map.merge(params, %{
-              response_type: "token",
-              redirect_uri: origin <> @callback_path
-            })
-
-          "verifiable_presentation" ->
-            Map.merge(params, %{
-              response_type: "vp_token",
-              client_metadata: "{}",
-              redirect_uri: upstream.oauth_session_wallet_uri || origin <> @callback_path
-            })
-
-          "wallet_initiated_presentation" ->
-            Map.merge(params, %{
-              response_type: "id_token vp_token",
-              client_metadata: "{}",
-              redirect_uri:
-                upstream.oauth_session_wallet_uri ||
-                  Boruta.Config.issuer() <> "/accounts/wallet/verifiable-presentation"
-            })
-        end
-
-      query = URI.encode_query(params)
+      query =
+        authorization_params
+        |> Map.merge(%{client_id: client_id, scope: Enum.join(scopes, " "), state: state})
+        |> URI.encode_query()
 
       url =
         Boruta.Config.issuer()
@@ -195,8 +187,137 @@ defmodule BorutaGateway.Authorization.OauthSession do
            "=; Path=/; SameSite=Lax; Max-Age=0" <> if(scheme == "https", do: "; Secure", else: "")}
       ])
     else
-      response(400, [])
+      _ -> response(400, [])
     end
+  end
+
+  defp login_request(%{oauth_session_flow: flow} = upstream, client_id, origin)
+       when flow in @code_flows do
+    with redirect_uri when is_binary(redirect_uri) <- upstream.oauth_session_redirect_uri,
+         %URI{path: path}
+         when path not in [
+                @callback_path,
+                @callback_script_path,
+                @hybrid_script_path,
+                "/__implicit/revoke"
+              ] <-
+           URI.parse(redirect_uri),
+         {:ok, params, verifier} <- CodeGrant.prepare(client_id, redirect_uri, origin, flow) do
+      {:ok, redirect_uri, params, verifier}
+    end
+  end
+
+  defp login_request(upstream, _client_id, origin) do
+    callback_uri = origin <> @callback_path
+    wallet_uri = upstream.oauth_session_wallet_uri
+
+    case upstream.oauth_session_flow do
+      "implicit" ->
+        {:ok, callback_uri, %{response_type: "token", redirect_uri: callback_uri}, nil}
+
+      "verifiable_presentation" ->
+        {:ok, callback_uri,
+         %{
+           response_type: "vp_token",
+           client_metadata: "{}",
+           redirect_uri: wallet_uri || callback_uri
+         }, nil}
+
+      "wallet_initiated_presentation" ->
+        wallet_uri =
+          wallet_uri || Boruta.Config.issuer() <> "/accounts/wallet/verifiable-presentation"
+
+        {:ok, callback_uri,
+         %{response_type: "id_token vp_token", client_metadata: "{}", redirect_uri: wallet_uri},
+         nil}
+
+      _ ->
+        :error
+    end
+  end
+
+  def code_callback_request(header, method, upstream, scheme) do
+    with [_, target, _] <- String.split(header, " ", parts: 3) do
+      callback_path = URI.parse(upstream.oauth_session_redirect_uri || "").path
+
+      case String.split(target, "?", parts: 2) do
+        [^callback_path]
+        when upstream.oauth_session_flow == "hybrid_code_id_token" and method == "GET" ->
+          case pending_code_session(header, upstream, scheme, callback_path) do
+            {:ok, %{state: state, target: target}} -> render_hybrid_callback(state, target)
+            _ -> response(400, [{"Referrer-Policy", "no-referrer"}])
+          end
+
+        [path, query] ->
+          params = URI.decode_query(query)
+
+          if CodeGrant.state?(params["state"]) ||
+               (path == callback_path && Map.has_key?(params, "code")),
+             do: authorize_code_callback(header, method, upstream, scheme, path, params),
+             else: :ordinary_request
+
+        _ ->
+          :ordinary_request
+      end
+    else
+      _ -> :ordinary_request
+    end
+  end
+
+  defp authorize_code_callback(header, method, upstream, scheme, path, params) do
+    expected_method =
+      if upstream.oauth_session_flow == "hybrid_code_id_token", do: "POST", else: "GET"
+
+    state = params["state"]
+
+    with true <- method == expected_method,
+         {:ok, %{state: ^state, target: target, code_verifier: verifier} = session} <-
+           pending_code_session(header, upstream, scheme, path),
+         true <- CodeGrant.state?(state),
+         false <- Map.has_key?(params, "error"),
+         false <- Map.has_key?(params, "id_token"),
+         code when is_binary(code) and code != "" <- params["code"],
+         :ok <- CodeGrant.validate_callback(code, session) do
+      {:ok, {:oauth_code_callback, target, verifier, session[:nonce]}}
+    else
+      false when method != expected_method ->
+        response(405, [{"Allow", expected_method}, {"Referrer-Policy", "no-referrer"}])
+
+      _ ->
+        response(400, [{"Referrer-Policy", "no-referrer"}])
+    end
+  end
+
+  defp pending_code_session(header, upstream, scheme, path) do
+    origin = origin(header, scheme)
+    client_id = upstream.oauth_session_client_id
+    upstream_id = upstream.id
+    redirect_uri = upstream.oauth_session_redirect_uri
+    flow = upstream.oauth_session_flow
+
+    with true <- upstream.authorize && upstream.authorization_type == "oauth_session",
+         true <- flow in @code_flows,
+         true <- is_binary(redirect_uri) && is_binary(client_id),
+         true <- is_binary(origin),
+         %{
+           oauth_session_flow: ^flow,
+           origin: ^origin,
+           target: target,
+           upstream_id: ^upstream_id,
+           client_id: ^client_id,
+           relying_party_redirect_uri: ^redirect_uri
+         } = session <- decode_session(cookie(header)),
+         %URI{path: ^path} <- URI.parse(redirect_uri),
+         true <- local_target?(target) do
+      {:ok, session}
+    else
+      _ -> :error
+    end
+  end
+
+  defp local_target?(target) do
+    Regex.match?(~r/\A\/[^\x00-\x20\x7f\\]*\z/, target) and
+      not String.starts_with?(target, "//")
   end
 
   defp callback_page(header, scheme) do
@@ -212,10 +333,21 @@ defmodule BorutaGateway.Authorization.OauthSession do
   end
 
   defp render_callback(state, target, scheme) do
+    render_callback_page(
+      %{state: state, target: target, secure: scheme == "https"},
+      @callback_script_path
+    )
+  end
+
+  defp render_hybrid_callback(state, target) do
+    render_callback_page(%{state: state, target: target}, @hybrid_script_path)
+  end
+
+  defp render_callback_page(context, script_path) do
     nonce = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
 
     context =
-      %{state: state, target: target, secure: scheme == "https"}
+      context
       |> Jason.encode!()
       |> Plug.HTML.html_escape()
 
@@ -224,18 +356,47 @@ defmodule BorutaGateway.Authorization.OauthSession do
     <meta name="boruta-callback" content="#{context}">
     <p id="boruta-callback-status" role="status">Signing in…</p>
     <a id="boruta-callback-retry" hidden>Start sign-in again</a>
-    <script nonce="#{nonce}" src="#{@callback_script_path}" defer></script>
+    <script nonce="#{nonce}" src="#{script_path}" defer></script>
     """
 
     {:browser_response,
      "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" <>
        "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" <>
-       "Content-Security-Policy: default-src 'none'; script-src 'nonce-#{nonce}'; base-uri 'none'; frame-ancestors 'none'\r\n" <>
+       "Content-Security-Policy: default-src 'none'; script-src 'nonce-#{nonce}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n" <>
        "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n" <> body}
   end
 
+  defp hybrid_callback_script do
+    javascript_response("""
+    const context = JSON.parse(document.querySelector('meta[name="boruta-callback"]').content);
+    const params = new URLSearchParams(location.hash.slice(1));
+    const code = params.get('code');
+    const state = params.get('state');
+    const idToken = params.get('id_token');
+    history.replaceState(null, '', location.pathname);
+
+    if (state !== context.state || !code || !idToken || params.has('error')) {
+      document.getElementById('boruta-callback-status').textContent = 'The hybrid sign-in response is invalid.';
+      const retry = document.getElementById('boruta-callback-retry');
+      retry.href = context.target;
+      retry.hidden = false;
+    } else {
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '?' + new URLSearchParams({code, state}).toString();
+      const token = document.createElement('input');
+      token.type = 'hidden';
+      token.name = 'id_token';
+      token.value = idToken;
+      form.append(token);
+      document.body.append(form);
+      form.submit();
+    }
+    """)
+  end
+
   defp callback_script do
-    body = """
+    javascript_response("""
     const context = JSON.parse(document.querySelector('meta[name="boruta-callback"]').content);
     const params = new URLSearchParams(location.hash.slice(1));
     history.replaceState(null, '', location.pathname);
@@ -272,8 +433,10 @@ defmodule BorutaGateway.Authorization.OauthSession do
       status.textContent = message;
       retry.hidden = !retry.hasAttribute('href');
     }
-    """
+    """)
+  end
 
+  defp javascript_response(body) do
     {:browser_response,
      "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n" <>
        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n" <>
@@ -313,17 +476,23 @@ defmodule BorutaGateway.Authorization.OauthSession do
     end
   end
 
-  defp revoke_session_token(%{token: value, origin: origin}, origin) do
+  defp revoke_session_token(%{token: value, origin: origin} = session, origin) do
     case Boruta.AccessTokensAdapter.get_by(value: value) do
       nil -> :ok
-      token -> revoke_public_token(token)
+      token -> revoke_session_token_for_client(token, session)
     end
   end
 
   defp revoke_session_token(_session, _origin), do: :ok
 
-  defp revoke_public_token(token) do
-    case token.client.id == Boruta.ClientsAdapter.public!().id &&
+  defp revoke_session_token_for_client(token, session) do
+    client_id =
+      case session do
+        %{oauth_session_flow: flow, client_id: id} when flow in @code_flows -> id
+        _ -> Boruta.ClientsAdapter.public!().id
+      end
+
+    case token.client.id == client_id &&
            Boruta.AccessTokensAdapter.revoke(token) do
       {:ok, _} -> :ok
       false -> :ok
@@ -341,9 +510,12 @@ defmodule BorutaGateway.Authorization.OauthSession do
     scopes = Boruta.Oauth.Scope.split(context[:scope] || "")
 
     upstream = %BorutaGateway.Upstreams.Upstream{
+      id: context[:upstream_id],
       required_scopes: %{"GET" => scopes},
       oauth_session_flow: context[:oauth_session_flow] || "verifiable_presentation",
-      oauth_session_wallet_uri: context[:oauth_session_wallet_uri]
+      oauth_session_wallet_uri: context[:oauth_session_wallet_uri],
+      oauth_session_client_id: context[:client_id],
+      oauth_session_redirect_uri: context[:relying_party_redirect_uri]
     }
 
     begin_login(header, "GET", upstream, current_origin, scheme, context[:target] || "/")

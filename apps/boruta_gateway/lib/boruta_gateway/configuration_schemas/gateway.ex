@@ -9,9 +9,17 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
       "properties" => %{
         "authorize" => %{"type" => "boolean"},
         "oauth_session_wallet_uri" => %{"type" => ["string", "null"]},
+        "oauth_session_client_id" => %{"type" => ["string", "null"]},
+        "oauth_session_redirect_uri" => %{"type" => ["string", "null"]},
         "oauth_session_flow" => %{
           "type" => "string",
-          "enum" => ["implicit", "verifiable_presentation", "wallet_initiated_presentation"]
+          "enum" => [
+            "implicit",
+            "authorization_code",
+            "hybrid_code_id_token",
+            "verifiable_presentation",
+            "wallet_initiated_presentation"
+          ]
         },
         "forward_basic_auth_token" => %{"type" => "boolean"},
         "authorization_type" => %{
@@ -71,9 +79,17 @@ defmodule BorutaGateway.ConfigurationSchemas.GatewaySchema do
       "properties" => %{
         "node_name" => %{"type" => "string"},
         "oauth_session_wallet_uri" => %{"type" => ["string", "null"]},
+        "oauth_session_client_id" => %{"type" => ["string", "null"]},
+        "oauth_session_redirect_uri" => %{"type" => ["string", "null"]},
         "oauth_session_flow" => %{
           "type" => "string",
-          "enum" => ["implicit", "verifiable_presentation", "wallet_initiated_presentation"]
+          "enum" => [
+            "implicit",
+            "authorization_code",
+            "hybrid_code_id_token",
+            "verifiable_presentation",
+            "wallet_initiated_presentation"
+          ]
         },
         "authorize" => %{"type" => "boolean"},
         "forward_basic_auth_token" => %{"type" => "boolean"},

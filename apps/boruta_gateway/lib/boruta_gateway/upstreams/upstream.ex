@@ -37,6 +37,8 @@ defmodule BorutaGateway.Upstreams.Upstream do
           authorization_type: String.t(),
           oauth_session_flow: String.t(),
           oauth_session_wallet_uri: String.t() | nil,
+          oauth_session_client_id: String.t() | nil,
+          oauth_session_redirect_uri: String.t() | nil,
           forward_basic_auth_token: boolean(),
           error_content_type: String.t() | nil,
           forbidden_response: String.t() | nil,
@@ -69,6 +71,8 @@ defmodule BorutaGateway.Upstreams.Upstream do
     field(:authorization_type, :string, default: "oauth_bearer")
     field(:oauth_session_flow, :string, default: "verifiable_presentation")
     field(:oauth_session_wallet_uri, :string)
+    field(:oauth_session_client_id, Ecto.UUID)
+    field(:oauth_session_redirect_uri, :string)
     field(:forward_basic_auth_token, :boolean, default: false)
     field(:error_content_type, :string, default: "application/json")
     field(:forbidden_response, :string)
@@ -112,6 +116,8 @@ defmodule BorutaGateway.Upstreams.Upstream do
       :authorization_type,
       :oauth_session_flow,
       :oauth_session_wallet_uri,
+      :oauth_session_client_id,
+      :oauth_session_redirect_uri,
       :forward_basic_auth_token,
       :required_scopes,
       :error_content_type,
@@ -134,9 +140,12 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> validate_required([:oauth_session_flow])
     |> validate_inclusion(:oauth_session_flow, [
       "implicit",
+      "authorization_code",
+      "hybrid_code_id_token",
       "verifiable_presentation",
       "wallet_initiated_presentation"
     ])
+    |> validate_oauth_code_session()
     |> validate_change(:oauth_session_wallet_uri, fn field, uri ->
       case Boruta.Oauth.Authorization.Resource.validate(uri) do
         :ok -> []
@@ -157,6 +166,41 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> maybe_generate_key_pair()
     |> validate_uris()
     |> validate_required_scopes_format()
+  end
+
+  defp validate_oauth_code_session(changeset) do
+    changeset =
+      validate_change(changeset, :oauth_session_redirect_uri, fn field, uri ->
+        case URI.new(uri) do
+          {:ok,
+           %URI{
+             scheme: scheme,
+             host: host,
+             userinfo: nil,
+             query: nil,
+             fragment: nil,
+             path: "/" <> _
+           }}
+          when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+            []
+
+          _ ->
+            [
+              {field,
+               "must be an absolute HTTP or HTTPS callback URI without a query or fragment"}
+            ]
+        end
+      end)
+
+    if get_field(changeset, :authorization_type) == "oauth_session" &&
+         get_field(changeset, :oauth_session_flow) in [
+           "authorization_code",
+           "hybrid_code_id_token"
+         ] do
+      validate_required(changeset, [:oauth_session_client_id, :oauth_session_redirect_uri])
+    else
+      changeset
+    end
   end
 
   # Bootstrap imports may supply an ID, but updates must retain the identity

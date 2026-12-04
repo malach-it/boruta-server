@@ -34,6 +34,8 @@ defmodule BorutaAdminWeb.UpstreamView do
       authorization_type: upstream.authorization_type,
       oauth_session_flow: upstream.oauth_session_flow,
       oauth_session_wallet_uri: upstream.oauth_session_wallet_uri,
+      oauth_session_client_id: upstream.oauth_session_client_id,
+      oauth_session_redirect_uri: upstream.oauth_session_redirect_uri,
       forward_basic_auth_token: upstream.forward_basic_auth_token,
       required_scopes: upstream.required_scopes,
       error_content_type: upstream.error_content_type,
