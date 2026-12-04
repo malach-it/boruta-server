@@ -132,7 +132,11 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> validate_inclusion(:scheme, ["http", "https"])
     |> validate_inclusion(:authorization_type, ["oauth_bearer", "oauth_session", "http_basic"])
     |> validate_required([:oauth_session_flow])
-    |> validate_inclusion(:oauth_session_flow, ["implicit", "verifiable_presentation"])
+    |> validate_inclusion(:oauth_session_flow, [
+      "implicit",
+      "verifiable_presentation",
+      "wallet_initiated_presentation"
+    ])
     |> validate_change(:oauth_session_wallet_uri, fn field, uri ->
       case Boruta.Oauth.Authorization.Resource.validate(uri) do
         :ok -> []

@@ -61,13 +61,12 @@ defmodule BorutaGateway.BrowserSessionTest do
         {"implicit", nil},
         {"implicit", "https://wallet.example.com/authorize"},
         {"verifiable_presentation", nil},
-        {"verifiable_presentation", "https://wallet.example.com/authorize"}
+        {"verifiable_presentation", "https://wallet.example.com/authorize"},
+        {"wallet_initiated_presentation", nil},
+        {"wallet_initiated_presentation", "https://wallet.example.com/authorize"}
       ] do
     @flow flow
     @wallet_uri wallet_uri
-    @redirect_uri if flow == "verifiable_presentation" && wallet_uri,
-                    do: wallet_uri,
-                    else: "https://example.com/__implicit/callback"
     test "#{flow} browser login with wallet #{inspect(wallet_uri)} preserves its flow, query parameters and secure session cookie" do
       alias Boruta.Ecto.{Admin, ClientStore}
       previous = ClientStore.get_public()
@@ -95,9 +94,16 @@ defmodule BorutaGateway.BrowserSessionTest do
                BorutaGateway.Authorization.authorize(header, "GET", upstream, "https")
 
       assert response =~ "302 Found"
-      response_type = if @flow == "implicit", do: "token", else: "vp_token"
-      assert response =~ "response_type=#{response_type}"
-      assert response =~ "client_metadata=" == (@flow == "verifiable_presentation")
+
+      response_type =
+        case @flow do
+          "implicit" -> "token"
+          "verifiable_presentation" -> "vp_token"
+          "wallet_initiated_presentation" -> "id_token vp_token"
+        end
+
+      assert response =~ URI.encode_query(%{response_type: response_type})
+      assert response =~ "client_metadata=" == (@flow != "implicit")
       assert response =~ "; Secure"
       [_, id] = Regex.run(~r/boruta_gateway_session=([^;]+)/, response)
 
@@ -121,7 +127,17 @@ defmodule BorutaGateway.BrowserSessionTest do
 
       assert response =~ "state=" <> state
 
-      redirect_uri = @redirect_uri
+      redirect_uri =
+        case @flow do
+          "implicit" ->
+            "https://example.com/__implicit/callback"
+
+          "verifiable_presentation" ->
+            @wallet_uri || "https://example.com/__implicit/callback"
+
+          "wallet_initiated_presentation" ->
+            @wallet_uri || Boruta.Config.issuer() <> "/accounts/wallet/verifiable-presentation"
+        end
 
       assert response =~ URI.encode_query(%{redirect_uri: redirect_uri})
       public = Boruta.ClientsAdapter.get_client(client.id)
@@ -133,17 +149,42 @@ defmodule BorutaGateway.BrowserSessionTest do
         "GET /__implicit/callback HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{id}\r\n\r\n"
 
       assert {:browser_response, page} = BrowserSession.prepare(callback_header, "https")
-      [_, script] = Regex.run(~r/<script nonce="[^"]+">(.*?)<\/script>/s, page)
+
+      [_, nonce] =
+        Regex.run(
+          ~r/<script nonce="([^"]+)" src="\/__implicit\/callback\.js" defer><\/script>/,
+          page
+        )
+
+      assert page =~ "script-src 'nonce-#{nonce}'"
+      context = %{state: state, target: "/private?view=full", secure: true}
+      assert page =~ Plug.HTML.html_escape(Jason.encode!(context))
+
+      assert {:browser_response, script_response} =
+               BrowserSession.prepare(
+                 "GET /__implicit/callback.js HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                 "https"
+               )
+
+      [headers, script] = String.split(script_response, "\r\n\r\n", parts: 2)
+      assert headers =~ "Content-Type: text/javascript; charset=utf-8"
       fragment = URI.encode_query(%{access_token: token.value, state: state, expires_in: 600})
-      result = run_callback(script, fragment)
+      result = run_callback(script, context, fragment)
       assert result["redirect"] == "https://example.com/private?view=full"
       assert result["cookie"] =~ "Max-Age=600"
       assert result["cookie"] =~ "; Secure"
       refute result["cookie"] =~ "HttpOnly"
 
-      if @flow == "verifiable_presentation" do
+      if @flow != "implicit" do
         id_token = "signed.presentation.token"
-        result = run_callback(script, fragment <> "&" <> URI.encode_query(%{id_token: id_token}))
+
+        result =
+          run_callback(
+            script,
+            context,
+            fragment <> "&" <> URI.encode_query(%{id_token: id_token})
+          )
+
         assert result["cleared"]
         assert result["redirect"] == "https://example.com/private?view=full#id_token=#{id_token}"
         refute result["cookie"] =~ id_token
@@ -152,6 +193,7 @@ defmodule BorutaGateway.BrowserSessionTest do
       invalid =
         run_callback(
           script,
+          context,
           URI.encode_query(%{
             access_token: token.value,
             state: "wrong",
@@ -160,7 +202,14 @@ defmodule BorutaGateway.BrowserSessionTest do
         )
 
       refute invalid["cookie"]
-      assert invalid["redirect"] == "https://example.com/private?view=full"
+      refute invalid["redirect"]
+      assert invalid["message"] =~ "no longer matches"
+      assert invalid["retry"] == "https://example.com/private?view=full"
+
+      blocked = run_callback(script, context, fragment, cookies_allowed: false)
+      refute blocked["redirect"]
+      assert blocked["message"] =~ "did not save"
+
       access_cookie = result["cookie"] |> String.split(";") |> hd()
       session = id <> "; " <> access_cookie
 
@@ -177,7 +226,7 @@ defmodule BorutaGateway.BrowserSessionTest do
 
       assert {:browser_response, revoked} = BrowserSession.prepare(revoke_header, "https")
       assert revoked =~ "302 Found"
-      assert revoked =~ "response_type=#{response_type}"
+      assert revoked =~ URI.encode_query(%{response_type: response_type})
       assert revoked =~ URI.encode_query(%{redirect_uri: redirect_uri})
       [_, pending] = Regex.run(~r/boruta_gateway_session=([^;]+)/, revoked)
       assert %{target: "/private?view=full", state: _} = BrowserSession.decode_session(pending)
@@ -191,7 +240,7 @@ defmodule BorutaGateway.BrowserSessionTest do
       assert {:browser_response, redirect} =
                BorutaGateway.Authorization.authorize(request, "GET", upstream, "https")
 
-      assert redirect =~ "response_type=#{response_type}"
+      assert redirect =~ URI.encode_query(%{response_type: response_type})
     end
   end
 
@@ -256,22 +305,32 @@ defmodule BorutaGateway.BrowserSessionTest do
     assert result =~ "other=two"
   end
 
-  defp run_callback(script, fragment) do
+  defp run_callback(script, context, fragment, opts \\ []) do
     runner = """
     const vm = require('node:vm');
     const output = {};
-    const document = {documentElement: {}};
-    Object.defineProperty(document, 'cookie', {set(value) {output.cookie = value;}});
+    const status = {set textContent(text) {output.message = text;}};
+    const retry = {set href(url) {output.retry = url;}, hasAttribute() {return Boolean(output.retry);}};
+    const document = {
+      querySelector() {return {content: process.argv[2]};},
+      getElementById(id) {return id === 'boruta-callback-status' ? status : retry;},
+      set cookie(value) {if (process.argv[4] === 'true') output.cookie = value;},
+      get cookie() {return output.cookie?.split(';')[0] || '';}
+    };
     vm.runInNewContext(process.argv[1], {
       URL, URLSearchParams, btoa,
       document,
       history: {replaceState() {output.cleared = true;}},
-      location: {hash: '#' + process.argv[2], pathname: '/__implicit/callback', origin: 'https://example.com', replace(value) {output.redirect = value;}}
+      location: {hash: '#' + process.argv[3], pathname: '/__implicit/callback', origin: 'https://example.com', replace(value) {output.redirect = value;}}
     });
     process.stdout.write(JSON.stringify(output));
     """
 
-    {output, 0} = System.cmd("node", ["-e", runner, script, fragment])
+    cookies_allowed = opts |> Keyword.get(:cookies_allowed, true) |> to_string()
+
+    {output, 0} =
+      System.cmd("node", ["-e", runner, script, Jason.encode!(context), fragment, cookies_allowed])
+
     Jason.decode!(output)
   end
 end

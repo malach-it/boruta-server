@@ -11,6 +11,7 @@ defmodule BorutaWeb.Oauth.TokenController do
   alias Boruta.Oauth.TokenResponse
   alias Boruta.Openid
   alias Boruta.Openid.DirectPostResponse
+  alias BorutaAuth.GatewaySession
   alias BorutaIdentity.Accounts.Machine
   alias BorutaIdentity.Accounts.Sessions
   alias BorutaIdentity.IdentityProviders.Backend
@@ -145,7 +146,16 @@ defmodule BorutaWeb.Oauth.TokenController do
           %{callback_uri | host: callback_uri.host || "", query: query}
           |> URI.to_string()
 
-        PresentationServer.authenticated(response.code.value, callback_uri, response.id_token)
+        if GatewaySession.wallet_presentation_state?(response.code.state) do
+          PresentationServer.wallet_completed(
+            response.code.previous_code,
+            response.code.value,
+            response.id_token
+          )
+        else
+          PresentationServer.authenticated(response.code.value, callback_uri, response.id_token)
+        end
+
         redirect(conn, external: callback_uri)
 
       response_types ->
@@ -252,7 +262,10 @@ defmodule BorutaWeb.Oauth.TokenController do
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
 
-        PresentationServer.authenticated(response.code.value, redirect_uri)
+        unless GatewaySession.wallet_presentation_state?(response.code.state) do
+          PresentationServer.authenticated(response.code.value, redirect_uri)
+        end
+
         redirect(conn, external: redirect_uri)
     end
   end

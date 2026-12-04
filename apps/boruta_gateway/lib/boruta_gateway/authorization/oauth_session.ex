@@ -3,9 +3,11 @@ defmodule BorutaGateway.Authorization.OauthSession do
   @moduledoc false
 
   alias Plug.Conn.Cookies
+  alias BorutaAuth.GatewaySession
   @cookie "boruta_gateway_session"
   @access_cookie "boruta_gateway_access_token"
   @callback_path "/__implicit/callback"
+  @callback_script_path @callback_path <> ".js"
 
   defdelegate encode_session(session), to: BorutaAuth.GatewaySession, as: :encode
   defdelegate decode_session(value), to: BorutaAuth.GatewaySession, as: :decode
@@ -58,6 +60,8 @@ defmodule BorutaGateway.Authorization.OauthSession do
     case String.split(line, " ") do
       ["GET", @callback_path, _] -> callback_page(header, scheme)
       [_, @callback_path, _] -> response(405, [{"Allow", "GET"}])
+      ["GET", @callback_script_path, _] -> callback_script()
+      [_, @callback_script_path, _] -> response(405, [{"Allow", "GET"}])
       ["POST", "/__implicit/revoke", _] -> revoke(header, scheme)
       [_, "/__implicit/revoke", _] -> response(405, [{"Allow", "POST"}])
       _ -> :ok
@@ -118,9 +122,13 @@ defmodule BorutaGateway.Authorization.OauthSession do
     target = return_to || request_target
 
     if origin && String.starts_with?(target, "/") && !String.starts_with?(target, "//") &&
-         upstream.oauth_session_flow in ["implicit", "verifiable_presentation"] do
+         upstream.oauth_session_flow in [
+           "implicit",
+           "verifiable_presentation",
+           "wallet_initiated_presentation"
+         ] do
       client = Boruta.ClientsAdapter.public!()
-      state = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+      state = GatewaySession.new_state(upstream.oauth_session_flow)
 
       scopes =
         Map.get(upstream.required_scopes, method, []) ++
@@ -159,6 +167,15 @@ defmodule BorutaGateway.Authorization.OauthSession do
               client_metadata: "{}",
               redirect_uri: upstream.oauth_session_wallet_uri || origin <> @callback_path
             })
+
+          "wallet_initiated_presentation" ->
+            Map.merge(params, %{
+              response_type: "id_token vp_token",
+              client_metadata: "{}",
+              redirect_uri:
+                upstream.oauth_session_wallet_uri ||
+                  Boruta.Config.issuer() <> "/accounts/wallet/verifiable-presentation"
+            })
         end
 
       query = URI.encode_query(params)
@@ -196,39 +213,70 @@ defmodule BorutaGateway.Authorization.OauthSession do
 
   defp render_callback(state, target, scheme) do
     nonce = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
-    context = Jason.encode!(%{state: state, target: target}) |> String.replace("<", "\\u003c")
-    secure = if scheme == "https", do: "; Secure", else: ""
+
+    context =
+      %{state: state, target: target, secure: scheme == "https"}
+      |> Jason.encode!()
+      |> Plug.HTML.html_escape()
 
     body = """
     <!doctype html><meta charset="utf-8"><title>Signing in</title>
-    <script nonce="#{nonce}">
-    const context = #{context};
-    const params = new URLSearchParams(location.hash.slice(1));
-    history.replaceState(null, '', location.pathname);
-    const token = params.get('access_token');
-    const target = new URL(context.target, location.origin);
-    if (params.get('state') === context.state && token && /^[\\x21-\\x7e]+$/.test(token) && target.origin === location.origin) {
-      const value = btoa(token).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
-      const expires = Number(params.get('expires_in'));
-      const age = Number.isFinite(expires) && expires > 0 ? Math.min(3600, Math.floor(expires)) : 3600;
-      const cookie = '#{@access_cookie}=' + value + '; Path=/; SameSite=Lax; Max-Age=' + age + '#{secure}';
-      if (cookie.length <= 4096) {
-        document.cookie = cookie;
-        const idToken = params.get('id_token');
-        if (idToken) {
-          target.hash = new URLSearchParams({id_token: idToken}).toString();
-        }
-      }
-    }
-
-    location.replace(target.href);
-    </script>
+    <meta name="boruta-callback" content="#{context}">
+    <p id="boruta-callback-status" role="status">Signing in…</p>
+    <a id="boruta-callback-retry" hidden>Start sign-in again</a>
+    <script nonce="#{nonce}" src="#{@callback_script_path}" defer></script>
     """
 
     {:browser_response,
      "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" <>
        "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" <>
        "Content-Security-Policy: default-src 'none'; script-src 'nonce-#{nonce}'; base-uri 'none'; frame-ancestors 'none'\r\n" <>
+       "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n" <> body}
+  end
+
+  defp callback_script do
+    body = """
+    const context = JSON.parse(document.querySelector('meta[name="boruta-callback"]').content);
+    const params = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, '', location.pathname);
+    const target = new URL(context.target, location.origin);
+    const status = document.getElementById('boruta-callback-status');
+    const retry = document.getElementById('boruta-callback-retry');
+    const token = params.get('access_token');
+
+    function complete() {
+      if (target.origin !== location.origin) return 'The requested page is invalid.';
+      retry.href = target.href;
+      if (params.get('state') !== context.state) return 'This sign-in no longer matches the current gateway session.';
+      if (!token || !/^[\\x21-\\x7e]+$/.test(token)) return 'The sign-in response is missing a valid access token.';
+
+      const value = btoa(token).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+      const expires = Number(params.get('expires_in'));
+      const age = Number.isFinite(expires) && expires > 0 ? Math.min(3600, Math.floor(expires)) : 3600;
+      const accessCookie = '#{@access_cookie}=' + value;
+      const cookie = accessCookie + '; Path=/; SameSite=Lax; Max-Age=' + age + (context.secure ? '; Secure' : '');
+      if (cookie.length > 4096) return 'The gateway session cookie is too large.';
+
+      document.cookie = cookie;
+      if (!document.cookie.split(';').some(entry => entry.trim() === accessCookie)) {
+        return 'The browser did not save the gateway session cookie.';
+      }
+
+      const idToken = params.get('id_token');
+      if (idToken) target.hash = new URLSearchParams({id_token: idToken}).toString();
+      location.replace(target.href);
+    }
+
+    const message = complete();
+    if (message) {
+      status.textContent = message;
+      retry.hidden = !retry.hasAttribute('href');
+    }
+    """
+
+    {:browser_response,
+     "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n" <>
+       "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n" <>
        "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n" <> body}
   end
 

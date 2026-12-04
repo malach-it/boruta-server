@@ -19,6 +19,10 @@ defmodule BorutaWeb.PresentationServer do
     GenServer.cast(__MODULE__, {:authenticated, code, redirect_uri, id_token})
   end
 
+  def wallet_completed(initial_code, presentation_code, id_token) do
+    GenServer.cast(__MODULE__, {:wallet_completed, initial_code, presentation_code, id_token})
+  end
+
   def cancel_presentation(code) do
     GenServer.cast(__MODULE__, {:cancel_presentation, code})
   end
@@ -43,6 +47,12 @@ defmodule BorutaWeb.PresentationServer do
 
   def handle_cast({:authenticated, code, redirect_uri, id_token}, state) do
     send_presentation_message(state, code, {:authenticated, redirect_uri, id_token})
+
+    {:noreply, delete_presentation(state, code)}
+  end
+
+  def handle_cast({:wallet_completed, code, presentation_code, id_token}, state) do
+    send_presentation_message(state, code, {:wallet_completed, presentation_code, id_token})
 
     {:noreply, delete_presentation(state, code)}
   end

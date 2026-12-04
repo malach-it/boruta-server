@@ -305,4 +305,179 @@ defmodule BorutaWeb.Oauth.MachineSessionTest do
 
     assert Accounts.get_user_by_session_token(session_token) == nil
   end
+
+  test "a wallet-supplied definition completes the gateway browser's presentation", %{conn: conn} do
+    gateway_config = Application.get_env(:boruta_gateway, :session_secret_key_base)
+    Application.put_env(:boruta_gateway, :session_secret_key_base, String.duplicate("s", 64))
+
+    on_exit(fn ->
+      Application.put_env(:boruta_gateway, :session_secret_key_base, gateway_config)
+    end)
+
+    alias BorutaWeb.PresentationServer
+    alias BorutaAuth.GatewaySession
+
+    wallet_uri = "https://wallet.example/present"
+    callback_uri = "https://gateway.example/__implicit/callback"
+    public = ClientsAdapter.public!()
+
+    {:ok, _client} =
+      public.id
+      |> Admin.get_client!()
+      |> Admin.update_client(%{
+        confidential: false,
+        redirect_uris: [wallet_uri, callback_uri],
+        supported_grant_types: Oauth.Client.grant_types(),
+        response_mode: "post"
+      })
+
+    ClientStore.invalidate_public()
+    idp = BorutaWeb.IdentityFactory.insert(:identity_provider, consentable: false)
+    {:ok, _association} = IdentityProviders.upsert_client_identity_provider(public.id, idp.id)
+
+    scope = insert(:scope, public: true).name
+    state = GatewaySession.new_state("wallet_initiated_presentation")
+
+    session =
+      GatewaySession.encode(%{
+        client_id: public.id,
+        state: state,
+        scope: scope,
+        origin: "https://gateway.example",
+        relying_party_redirect_uri: callback_uri,
+        oauth_session_flow: "wallet_initiated_presentation"
+      })
+
+    browser =
+      conn
+      |> Plug.Test.put_req_cookie("boruta_gateway_session", session)
+      |> get("/oauth/authorize", %{
+        "client_id" => public.id,
+        "response_type" => "id_token vp_token",
+        "client_metadata" => "{}",
+        "redirect_uri" => wallet_uri,
+        "state" => state,
+        "scope" => scope
+      })
+
+    assert html_response(browser, 200) =~ "/openid/presentation_sse"
+    initial = BorutaAuth.Repo.get_by!(Boruta.Ecto.Token, state: state)
+    assert :ok = PresentationServer.start_presentation(initial.value)
+    on_exit(fn -> PresentationServer.cancel_presentation(initial.value) end)
+
+    signing_client = insert(:client, id_token_signature_alg: "RS256")
+    {_, jwk} = signing_client.public_key |> JOSE.JWK.from_pem() |> JOSE.JWK.to_map()
+    did = "did:jwk:" <> (Jason.encode!(jwk) |> Base.url_encode64(padding: false))
+
+    signer =
+      Joken.Signer.create("RS256", %{"pem" => signing_client.private_key}, %{
+        "kid" => did,
+        "jwk" => jwk
+      })
+
+    definition = %{
+      "id" => "wallet-definition",
+      "input_descriptors" => [
+        %{
+          "id" => "credential",
+          "constraints" => %{
+            "fields" => [
+              %{
+                "path" => ["$.vc.credentialSubject.name"],
+                "filter" => %{"type" => "string", "pattern" => "^Alice$"}
+              }
+            ]
+          }
+        }
+      ]
+    }
+
+    {:ok, wallet_id_token, _claims} =
+      VerifiablePresentations.Token.generate_and_sign(
+        %{"presentation_definition" => definition},
+        signer
+      )
+
+    wallet = post(conn, "/openid/direct_post/#{initial.id}", %{"id_token" => wallet_id_token})
+    refute_received {:authenticated, _, _}
+    next = wallet |> redirected_to() |> URI.parse()
+    assert %{"response_type" => "vp_token", "state" => ^state} = URI.decode_query(next.query)
+
+    presentation = wallet |> recycle() |> get(next.path <> "?" <> next.query)
+    deeplink = presentation |> redirected_to() |> URI.parse()
+    assert deeplink.host == "wallet.example"
+
+    assert %{"response_type" => "vp_token", "redirect_uri" => direct_post} =
+             URI.decode_query(deeplink.query)
+
+    assert BorutaAuth.Repo.get_by!(Boruta.Ecto.Token, previous_code: initial.value)
+           |> Map.fetch!(:presentation_definition) == definition
+
+    {:ok, credential, _claims} =
+      VerifiablePresentations.Token.generate_and_sign(
+        %{
+          "exp" => System.os_time(:second) + 60,
+          "vc" => %{
+            "validFrom" => DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601(),
+            "credentialSubject" => %{"name" => "Alice"}
+          }
+        },
+        signer
+      )
+
+    {:ok, vp_token, _claims} =
+      VerifiablePresentations.Token.generate_and_sign(
+        %{"vp" => %{"verifiableCredential" => [credential]}},
+        signer
+      )
+
+    submission = %{
+      "id" => "submission",
+      "definition_id" => definition["id"],
+      "descriptor_map" => [
+        %{
+          "id" => "credential",
+          "format" => "jwt_vp",
+          "path" => "$",
+          "path_nested" => %{
+            "id" => "credential",
+            "format" => "jwt_vc",
+            "path" => "$.vp.verifiableCredential[0]"
+          }
+        }
+      ]
+    }
+
+    presented =
+      presentation
+      |> recycle()
+      |> post(URI.parse(direct_post).path, %{
+        "vp_token" => vp_token,
+        "presentation_submission" => Jason.encode!(submission)
+      })
+
+    callback_query = presented |> redirected_to() |> URI.parse() |> Map.fetch!(:query)
+    assert %{"code" => _, "state" => ^state} = URI.decode_query(callback_query)
+    assert_receive {:wallet_completed, presentation_code, signed_id_token}
+    send(self(), {:wallet_completed, presentation_code, signed_id_token})
+
+    completed =
+      browser |> recycle() |> get("/openid/presentation_sse", %{"code" => initial.value})
+
+    assert ["event: authenticated", "data: " <> callback] =
+             String.split(response(completed, 200), "\n", trim: true)
+
+    uri = URI.parse(callback)
+    assert uri.host == "gateway.example"
+    assert uri.path == "/__implicit/callback"
+    assert %{"id_token" => ^signed_id_token, "state" => ^state} = URI.decode_query(uri.fragment)
+
+    assert {:ok,
+            %{
+              "presented_credentials" => [
+                %{"vc" => %{"credentialSubject" => %{"name" => "Alice"}}}
+              ]
+            }} =
+             Joken.peek_claims(signed_id_token)
+  end
 end

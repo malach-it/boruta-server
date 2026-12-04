@@ -2,6 +2,18 @@ defmodule BorutaAuth.GatewaySession do
   @moduledoc false
   @ttl 3600
   @salt "boruta gateway browser session v1"
+  @wallet_presentation_prefix "wallet-presentation."
+
+  def new_state(flow) do
+    random = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    if flow == "wallet_initiated_presentation",
+      do: @wallet_presentation_prefix <> random,
+      else: random
+  end
+
+  def wallet_presentation_state?(@wallet_presentation_prefix <> _random), do: true
+  def wallet_presentation_state?(_state), do: false
 
   def encode(session) do
     Plug.Crypto.encrypt(secret_key_base!(), @salt, session, max_age: @ttl)
