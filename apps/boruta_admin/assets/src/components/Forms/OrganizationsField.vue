@@ -3,6 +3,7 @@
     <div v-for="(organization, index) in currentOrganizations" class="field" :key="index">
       <div class="ui right icon input">
         <select type="text" v-model="organization.model" class="organizations-select">
+          <option :value="undefined" disabled>Select an organization</option>
           <option :value="organization" v-for="organization in organizationOptions(organization.model)" :key="organization.id">{{ organization.name }}</option>
         </select>
         <i v-on:click="deleteOrganization(organization)" class="close icon"></i>

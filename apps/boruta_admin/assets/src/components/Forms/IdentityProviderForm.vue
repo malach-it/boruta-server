@@ -15,12 +15,14 @@
         <div class="field" :class="{ 'error': identityProvider.errors?.backend_id }">
           <label>Backend</label>
           <select v-model="identityProvider.backend_id">
+            <option :value="undefined" disabled>Select a backend</option>
             <option :value="backend.id" v-for="backend in backends">{{ backend.name }}</option>
           </select>
         </div>
         <div class="field" :class="{ 'error': identityProvider.errors?.request_mode }">
           <label>Request mode</label>
           <select v-model="identityProvider.request_mode">
+            <option :value="undefined" disabled>Select a request mode</option>
             <option value="stateless">Stateless</option>
             <option value="stateful">Stateful</option>
           </select>

@@ -92,6 +92,7 @@
                         :disabled="activityPending"
                         @change="getUserActivity()"
                       >
+                        <option :value="undefined" disabled>Select a period</option>
                         <option value="1">Last month</option>
                         <option value="3">Last 3 months</option>
                         <option value="6">Last 6 months</option>

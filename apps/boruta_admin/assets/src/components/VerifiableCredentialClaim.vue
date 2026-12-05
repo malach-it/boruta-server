@@ -5,6 +5,7 @@
     <div class="field" :class="{ 'error': errors?.verifiable_credentials }">
       <label>Type</label>
       <select v-model="claim.type">
+        <option :value="undefined" disabled>Select a claim type</option>
         <optgroup label="attribute">
           <option :value="type" v-for="type in attributeClaimTypes">{{ type }}</option>
         </optgroup>

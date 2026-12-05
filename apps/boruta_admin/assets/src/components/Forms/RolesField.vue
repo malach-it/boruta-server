@@ -3,6 +3,7 @@
     <div v-for="(role, index) in currentRoles" class="field" :key="index">
       <div class="ui right icon input">
         <select type="text" v-model="role.model" class="roles-select">
+          <option :value="undefined" disabled>Select a role</option>
           <option :value="role" v-for="role in roleOptions(role.model)" :key="role.id">{{ role.name }}</option>
         </select>
         <i v-on:click="deleteRole(role)" class="close icon"></i>

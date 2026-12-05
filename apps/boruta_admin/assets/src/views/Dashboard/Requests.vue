@@ -43,6 +43,7 @@
               <div class="field">
                 <label>Application</label>
                 <select @change="getLogs()" v-model="requestsFilter.application" :disabled="pending">
+                  <option :value="undefined" disabled>Select an application</option>
                   <option :value="application" v-for="application in requestsFiltersData.applications">{{ application }}</option>
                 </select>
               </div>
@@ -50,6 +51,7 @@
                 <div class="field">
                   <label>Request label</label>
                   <select @change="getLogs()" v-model="requestsFilter.label" :disabled="pending">
+                    <option :value="undefined" disabled>Select a request label</option>
                     <option value="">All request labels</option>
                     <option :value="label" v-for="label in requestsFiltersData.labels">{{ label }}</option>
                   </select>
@@ -57,6 +59,7 @@
                 <div class="field">
                   <label>HTTP status</label>
                   <select @change="getLogs()" v-model="requestsFilter.statusCode" :disabled="pending">
+                    <option :value="undefined" disabled>Select an HTTP status</option>
                     <option value="">All HTTP statuses</option>
                     <option :value="statusCode" v-for="statusCode in requestsFiltersData.statusCodes">{{ statusCode }}</option>
                   </select>
@@ -64,6 +67,7 @@
                 <div class="field">
                   <label>Request method</label>
                   <select @change="getLogs()" v-model="requestsFilter.method" :disabled="pending">
+                    <option :value="undefined" disabled>Select a request method</option>
                     <option value="">All request methods</option>
                     <option :value="method" v-for="method in requestsFiltersData.methods">{{ method }}</option>
                   </select>

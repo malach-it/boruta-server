@@ -15,6 +15,7 @@
           <div class="field" :class="{ 'error': upstream.errors?.node_name }">
             <label>Node</label>
             <select v-model="upstream.node_name" placeholder="global">
+              <option :value="undefined" disabled>Select a node</option>
               <option value="global">global</option>
               <option v-for="name in availableNodeNames" :value="name" :key="name">{{ name }}</option>
             </select>
@@ -26,6 +27,7 @@
           <div class="field" :class="{ 'error': upstream.errors?.scheme }">
             <label>Scheme</label>
             <select v-model="upstream.scheme" placeholder="https">
+              <option :value="undefined" disabled>Select a scheme</option>
               <option value="https">https</option>
               <option value="http">http</option>
             </select>
@@ -68,6 +70,7 @@
           <div class="field" v-if="upstream.authorize" :class="{ 'error': upstream.errors?.authorization_type }">
             <label>Authorization type</label>
             <select :value="upstream.authorization_type" @change="setAuthorizationType($event.target.value)">
+              <option :value="undefined" disabled>Select an authorization type</option>
               <option value="oauth_bearer">OAuth bearer token</option>
               <option value="oauth_session">OAuth cookie session</option>
               <option value="oauth_server_session">OAuth server session</option>
@@ -80,6 +83,7 @@
           <div class="field" v-if="upstream.authorize && sessionFlows.length" :class="{ 'error': upstream.errors?.oauth_session_flow }">
             <label>Session authentication flow</label>
             <select v-model="upstream.oauth_session_flow">
+              <option :value="undefined" disabled>Select a session authentication flow</option>
               <option v-for="[value, label] in sessionFlows" :key="value" :value="value">{{ label }}</option>
             </select>
           </div>
@@ -189,6 +193,7 @@
             <div class="field" :class="{ 'error': upstream.errors?.rate_limit_time_unit }">
               <label>Time unit</label>
               <select v-model="upstream.rate_limit_time_unit">
+                <option :value="undefined" disabled>Select a time unit</option>
                 <option v-for="unit in rateLimitTimeUnits" :key="unit" :value="unit">{{ unit }}</option>
               </select>
             </div>

@@ -97,6 +97,7 @@
             <div class="field">
               <label>Select a wallet</label>
               <select v-model="issuanceRedirectUri">
+                <option :value="undefined" disabled>Select a wallet</option>
                 <option :value="walletRedirectUri">Internal wallet</option>
                 <option value="openid-credential-offer://">Mobile wallet</option>
               </select>
@@ -110,6 +111,7 @@
             <div class="field">
               <label>Select a wallet</label>
               <select v-model="presentationRedirectUri">
+                <option :value="undefined" disabled>Select a wallet</option>
                 <option :value="walletRedirectUri">Internal wallet</option>
                 <option value="openid4vp://">Mobile wallet</option>
               </select>

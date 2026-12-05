@@ -44,6 +44,7 @@
           <div class="field">
             <label>Backend</label>
             <select v-model="backendId">
+              <option :value="undefined" disabled>Select a backend</option>
               <option :value="backend.id" v-for="backend in backends" :key="backend.id">{{ backend.name }}</option>
             </select>
           </div>
