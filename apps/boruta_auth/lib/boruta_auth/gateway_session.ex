@@ -10,9 +10,11 @@ defmodule BorutaAuth.GatewaySession do
     "verifier_initiated_hybrid_presentation"
   ]
   @hybrid_flows ["hybrid_code_id_token" | @hybrid_presentation_flows]
+  @code_flows ["authorization_code" | @hybrid_flows]
 
   def hybrid_presentation_flows, do: @hybrid_presentation_flows
   def hybrid_flows, do: @hybrid_flows
+  def code_flows, do: @code_flows
 
   def new_state(flow) do
     random = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
@@ -32,12 +34,14 @@ defmodule BorutaAuth.GatewaySession do
   def hybrid_presentation_state?(
         @wallet_hybrid_prefix <> _,
         "wallet_initiated_hybrid_presentation"
-      ), do: true
+      ),
+      do: true
 
   def hybrid_presentation_state?(
         @verifier_hybrid_prefix <> _,
         "verifier_initiated_hybrid_presentation"
-      ), do: true
+      ),
+      do: true
 
   def hybrid_presentation_state?(_, _), do: false
 

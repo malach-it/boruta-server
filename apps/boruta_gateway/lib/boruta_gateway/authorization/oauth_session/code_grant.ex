@@ -7,16 +7,18 @@ defmodule BorutaGateway.Authorization.OauthSession.CodeGrant do
 
   @state_prefix "gateway-code."
   @hybrid_flows GatewaySession.hybrid_flows()
-  @presentation_flows GatewaySession.hybrid_presentation_flows()
 
   def new_state, do: @state_prefix <> random_value()
 
   def state?(@state_prefix <> _), do: true
   def state?(_), do: false
 
-  def response_type("hybrid_code_id_token"), do: "code id_token"
+  def response_type(flow) when flow in @hybrid_flows, do: "code id_token"
   def response_type("authorization_code"), do: "code"
-  def response_type(flow) when flow in @presentation_flows, do: "code"
+
+  def callback_response_type(%{response_mode: "fragment"}), do: "code id_token"
+  def callback_response_type(%{oauth_session_flow: "hybrid_code_id_token"}), do: "code id_token"
+  def callback_response_type(_session), do: "code"
 
   def prepare(client_id, redirect_uri, origin, flow) do
     with true <- same_origin?(redirect_uri, origin),
@@ -50,7 +52,7 @@ defmodule BorutaGateway.Authorization.OauthSession.CodeGrant do
           oauth_session_flow: flow
         } = session
       ) do
-    expected_type = response_type(flow)
+    expected_type = callback_response_type(session)
 
     with %Client{} = client <- client(client_id),
          true <- client.pkce == is_binary(verifier),

@@ -33,8 +33,7 @@ defmodule BorutaWeb.PresentationAuthorization.Hybrid do
              credentials
            ),
          {:ok, code} <- create_code(presentation, owner, params, hybrid, client, resource, proof) do
-      response = Oauth.AuthorizeResponse.from_tokens(%{code: code}, %{})
-      {:ok, %{response | expires_in: nil}}
+      authorize_response(code, credentials)
     else
       _ -> {:error, :invalid_authorization}
     end
@@ -55,11 +54,12 @@ defmodule BorutaWeb.PresentationAuthorization.Hybrid do
       when is_binary(code_value) do
     with %Oauth.Token{
            type: "code",
-           response_type: "code",
+           response_type: response_type,
            state: state,
            id_token: @claims_prefix <> proof
          } = code <-
            Boruta.CodesAdapter.get_by(value: code_value),
+         true <- response_type in ["code", "code id_token"],
          true <-
            Enum.any?(@presentation_flows, &GatewaySession.hybrid_presentation_state?(state, &1)) do
       nonce = code.nonce
@@ -171,12 +171,47 @@ defmodule BorutaWeb.PresentationAuthorization.Hybrid do
       scope: scope,
       state: presentation.state,
       nonce: hybrid.nonce,
-      response_type: "code",
+      response_type: if(hybrid[:response_mode] == "fragment", do: "code id_token", else: "code"),
       id_token: proof,
       code_challenge: challenge,
       code_challenge_method: challenge && "S256",
       authorization_details: presentation.authorization_details
     })
+  end
+
+  defp authorize_response(%{response_type: "code id_token", client: client} = code, credentials) do
+    issued_at = DateTime.to_unix(code.inserted_at)
+
+    claims = %{
+      "iss" => issuer(client),
+      "aud" => client.id,
+      "sub" => code.sub,
+      "iat" => issued_at,
+      "auth_time" => issued_at,
+      "exp" => issued_at + client.id_token_ttl,
+      "nonce" => code.nonce,
+      "c_hash" => Client.Crypto.hash(code.value, client),
+      "presented_credentials" => credentials
+    }
+
+    case Client.Crypto.id_token_sign(claims, client) do
+      jwt when is_binary(jwt) ->
+        response =
+          Oauth.AuthorizeResponse.from_tokens(%{code: code, id_token: %{value: jwt}}, %{
+            response_mode: "fragment"
+          })
+
+        {:ok, %{response | expires_in: nil}}
+
+      {:error, _reason} ->
+        Boruta.CodesAdapter.revoke(code)
+        {:error, :invalid_authorization}
+    end
+  end
+
+  defp authorize_response(code, _credentials) do
+    response = Oauth.AuthorizeResponse.from_tokens(%{code: code}, %{})
+    {:ok, %{response | expires_in: nil}}
   end
 
   defp issuer(client), do: Boruta.Did.controller(client.did) || Boruta.Config.issuer()

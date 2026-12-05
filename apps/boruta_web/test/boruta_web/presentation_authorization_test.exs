@@ -490,10 +490,16 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
     assert :error = Presentation.context(other, "other")
   end
 
-  for flow <- ["verifier_initiated_hybrid_presentation", "wallet_initiated_hybrid_presentation"] do
+  for {flow, mode} <- [
+        {"verifier_initiated_hybrid_presentation", "fragment"},
+        {"wallet_initiated_hybrid_presentation", "fragment"},
+        {"wallet_initiated_hybrid_presentation", nil}
+      ] do
     @hybrid_flow flow
+    @response_mode mode
     @tag :private_scope
-    test "#{flow} returns credential claims bound to a redeemable OAuth code", ctx do
+    test "#{flow} with response mode #{inspect(mode)} returns credential claims bound to a redeemable OAuth code",
+         ctx do
       flow = @hybrid_flow
       wallet? = flow == "wallet_initiated_hybrid_presentation"
       state = BorutaAuth.GatewaySession.new_state(flow)
@@ -550,6 +556,7 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
           scope: code.scope,
           relying_party_redirect_uri: redirect_uri,
           oauth_session_flow: flow,
+          response_mode: @response_mode,
           code_verifier: verifier,
           nonce: nonce
         })
@@ -575,9 +582,41 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
         end
 
       assert {:ok, url} = result
-      assert %URI{path: "/app/callback", query: query, fragment: nil} = URI.parse(url)
-      assert %{"code" => value} = URI.decode_query(query)
-      assert URI.decode_query(query) == %{"state" => state, "code" => value}
+      assert %URI{path: "/app/callback", query: query, fragment: fragment} = URI.parse(url)
+      oauth_client = Boruta.ClientsAdapter.get_client(client.id)
+      audience = oauth_client.id
+      sub = code.sub
+      key = JOSE.JWK.from_pem(oauth_client.public_key)
+
+      value =
+        if @response_mode == "fragment" do
+          assert query == nil
+
+          assert %{"state" => ^state, "code" => value, "id_token" => jwt} =
+                   URI.decode_query(fragment)
+
+          refute Map.has_key?(URI.decode_query(fragment), "access_token")
+          hash = Oauth.Client.Crypto.hash(value, oauth_client)
+
+          assert {true,
+                  %JOSE.JWT{
+                    fields: %{
+                      "aud" => ^audience,
+                      "sub" => ^sub,
+                      "nonce" => ^nonce,
+                      "c_hash" => ^hash,
+                      "presented_credentials" => ^credentials
+                    }
+                  }, _} =
+                   JOSE.JWT.verify_strict(key, [oauth_client.id_token_signature_alg], jwt)
+
+          value
+        else
+          assert fragment == nil
+          assert %{"state" => ^state, "code" => value} = URI.decode_query(query)
+          refute Map.has_key?(URI.decode_query(query), "id_token")
+          value
+        end
 
       exchange = %{
         "grant_type" => "authorization_code",
@@ -602,11 +641,7 @@ defmodule BorutaWeb.PresentationAuthorizationTest do
       assert MapSet.new(Oauth.Scope.split(access_token.scope)) ==
                MapSet.new(["openid", code.scope])
 
-      oauth_client = Boruta.ClientsAdapter.get_client(client.id)
-      audience = oauth_client.id
-      sub = code.sub
       hash = Oauth.Client.Crypto.hash(token_value, oauth_client)
-      key = JOSE.JWK.from_pem(oauth_client.public_key)
 
       assert {true,
               %JOSE.JWT{

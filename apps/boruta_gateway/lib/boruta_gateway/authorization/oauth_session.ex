@@ -5,6 +5,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
   alias Plug.Conn.Cookies
   alias BorutaAuth.GatewaySession
   alias __MODULE__.CodeGrant
+  alias BorutaGateway.Upstreams.Upstream
   @cookie "boruta_gateway_session"
   @access_cookie "boruta_gateway_access_token"
   @callback_path "/__implicit/callback"
@@ -12,7 +13,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
   @hybrid_script_path "/__implicit/hybrid-callback.js"
   @hybrid_presentation_flows GatewaySession.hybrid_presentation_flows()
   @hybrid_flows GatewaySession.hybrid_flows()
-  @code_flows ["authorization_code" | @hybrid_flows]
+  @code_flows GatewaySession.code_flows()
 
   defdelegate encode_session(session), to: BorutaAuth.GatewaySession, as: :encode
   defdelegate decode_session(value), to: BorutaAuth.GatewaySession, as: :decode
@@ -78,9 +79,10 @@ defmodule BorutaGateway.Authorization.OauthSession do
   def authorize(
         header,
         method,
-        %{authorize: true, authorization_type: "oauth_session"} = upstream,
+        %{authorize: true, authorization_type: type} = upstream,
         scheme
-      ) do
+      )
+      when type in ["oauth_session", "oauth_server_session"] do
     origin = origin(header, scheme)
     authorized_header = session_header(header, request_session(header), origin)
 
@@ -131,6 +133,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
        when flow in @code_flows,
        do: id
 
+  defp session_client_id(%{authorization_type: "oauth_server_session"}), do: nil
   defp session_client_id(_upstream), do: Boruta.ClientsAdapter.public!().id
 
   defp begin_login(header, method, upstream, origin, scheme, return_to \\ nil) do
@@ -164,6 +167,7 @@ defmodule BorutaGateway.Authorization.OauthSession do
           upstream_id: upstream.id,
           relying_party_redirect_uri: callback_uri,
           oauth_session_flow: flow,
+          response_mode: if(flow in @hybrid_flows, do: "fragment"),
           oauth_session_wallet_uri: upstream.oauth_session_wallet_uri,
           code_verifier: code_verifier,
           nonce: authorization_params[:nonce],
@@ -263,9 +267,12 @@ defmodule BorutaGateway.Authorization.OauthSession do
 
       case String.split(target, "?", parts: 2) do
         [^callback_path]
-        when upstream.oauth_session_flow == "hybrid_code_id_token" and method == "GET" ->
-          case pending_code_session(header, upstream, scheme, callback_path) do
-            {:ok, %{state: state, target: target}} -> render_hybrid_callback(state, target)
+        when upstream.oauth_session_flow in @hybrid_flows and method == "GET" ->
+          with {:ok, %{state: state, target: target} = session} <-
+                 pending_code_session(header, upstream, scheme, callback_path),
+               "code id_token" <- CodeGrant.callback_response_type(session) do
+            render_hybrid_callback(state, target)
+          else
             _ -> response(400, [{"Referrer-Policy", "no-referrer"}])
           end
 
@@ -286,14 +293,11 @@ defmodule BorutaGateway.Authorization.OauthSession do
   end
 
   defp authorize_code_callback(header, method, upstream, scheme, path, params) do
-    expected_method =
-      if upstream.oauth_session_flow == "hybrid_code_id_token", do: "POST", else: "GET"
-
     state = params["state"]
 
-    with true <- method == expected_method,
-         {:ok, %{state: ^state, target: target, code_verifier: verifier} = session} <-
+    with {:ok, %{state: ^state, target: target, code_verifier: verifier} = session} <-
            pending_code_session(header, upstream, scheme, path),
+         :ok <- authorize_callback_method(method, session),
          true <- CodeGrant.state?(state),
          false <- Map.has_key?(params, "error"),
          false <- Map.has_key?(params, "id_token"),
@@ -301,12 +305,19 @@ defmodule BorutaGateway.Authorization.OauthSession do
          :ok <- CodeGrant.validate_callback(code, session) do
       {:ok, {:oauth_code_callback, target, verifier, session[:nonce]}}
     else
-      false when method != expected_method ->
+      {:method_not_allowed, expected_method} ->
         response(405, [{"Allow", expected_method}, {"Referrer-Policy", "no-referrer"}])
 
       _ ->
         response(400, [{"Referrer-Policy", "no-referrer"}])
     end
+  end
+
+  defp authorize_callback_method(method, session) do
+    expected_method =
+      if CodeGrant.callback_response_type(session) == "code id_token", do: "POST", else: "GET"
+
+    if method == expected_method, do: :ok, else: {:method_not_allowed, expected_method}
   end
 
   defp pending_code_session(header, upstream, scheme, path) do
@@ -316,7 +327,8 @@ defmodule BorutaGateway.Authorization.OauthSession do
     redirect_uri = upstream.oauth_session_redirect_uri
     flow = upstream.oauth_session_flow
 
-    with true <- upstream.authorize && upstream.authorization_type == "oauth_session",
+    with true <-
+           upstream.authorize && Upstream.authorization_type(upstream) == "oauth_server_session",
          true <- flow in @code_flows,
          true <- is_binary(redirect_uri) && is_binary(client_id),
          true <- is_binary(origin),

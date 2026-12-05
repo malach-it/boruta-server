@@ -116,7 +116,13 @@ defmodule BorutaWeb.PresentationAuthorization do
             code_verifier: verifier
           }
           when id == response.client.id and is_binary(client_id) and is_binary(nonce) ->
-            {:ok, %{client_id: client_id, nonce: nonce, verifier: verifier}}
+            {:ok,
+             %{
+               client_id: client_id,
+               nonce: nonce,
+               verifier: verifier,
+               response_mode: session[:response_mode]
+             }}
 
           _ ->
             :error

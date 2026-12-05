@@ -48,6 +48,7 @@ defmodule BorutaAdminWeb.Router do
     resources("/users", UserController, except: [:new, :edit])
     resources("/organizations", OrganizationController, except: [:new, :edit])
     get("/upstreams/nodes", UpstreamController, :node_list)
+    get("/upstreams/oauth-clients", UpstreamController, :oauth_clients)
     get("/upstreams/service-registry", ServiceRegistryController, :index)
     resources("/upstreams", UpstreamController, except: [:new, :edit])
 

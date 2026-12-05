@@ -17,11 +17,18 @@ defmodule BorutaGateway.Authorization do
   defp authorize_request(_payload, _method, %Upstream{authorize: false}, _scheme), do: {:ok, nil}
 
   defp authorize_request(payload, method, %Upstream{} = upstream, scheme) do
-    case upstream.authorization_type do
-      "http_basic" -> HttpBasic.authorize(payload, method, upstream, scheme)
-      "oauth_bearer" -> OauthBearer.authorize(payload, method, upstream, scheme)
-      "oauth_session" -> OauthSession.authorize(payload, method, upstream, scheme)
-      _ -> BorutaGateway.Authorization.Helpers.unauthorized(upstream, nil)
+    case Upstream.authorization_type(upstream) do
+      "http_basic" ->
+        HttpBasic.authorize(payload, method, upstream, scheme)
+
+      "oauth_bearer" ->
+        OauthBearer.authorize(payload, method, upstream, scheme)
+
+      type when type in ["oauth_session", "oauth_server_session"] ->
+        OauthSession.authorize(payload, method, upstream, scheme)
+
+      _ ->
+        BorutaGateway.Authorization.Helpers.unauthorized(upstream, nil)
     end
   end
 end

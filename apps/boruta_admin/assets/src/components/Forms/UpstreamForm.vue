@@ -67,31 +67,32 @@
           </div>
           <div class="field" v-if="upstream.authorize" :class="{ 'error': upstream.errors?.authorization_type }">
             <label>Authorization type</label>
-            <select v-model="upstream.authorization_type">
+            <select :value="upstream.authorization_type" @change="setAuthorizationType($event.target.value)">
               <option value="oauth_bearer">OAuth bearer token</option>
               <option value="oauth_session">OAuth cookie session</option>
+              <option value="oauth_server_session">OAuth server session</option>
               <option value="http_basic">HTTP Basic credentials</option>
             </select>
             <div class="ui info message" v-if="upstream.authorization_type === 'http_basic'">
               Credentials are verified against users from the default backend and are not forwarded upstream.
             </div>
           </div>
-          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session'" :class="{ 'error': upstream.errors?.oauth_session_flow }">
+          <div class="field" v-if="upstream.authorize && sessionFlows.length" :class="{ 'error': upstream.errors?.oauth_session_flow }">
             <label>Session authentication flow</label>
             <select v-model="upstream.oauth_session_flow">
-              <option value="implicit">Implicit grant</option>
-              <option value="authorization_code">Authorization code grant</option>
-              <option value="hybrid_code_id_token">OpenID Connect hybrid (code + ID token)</option>
-              <option value="verifiable_presentation">Verifiable presentation</option>
-              <option value="wallet_initiated_presentation">Wallet-initiated presentation</option>
-              <option value="verifier_initiated_hybrid_presentation">Verifier-initiated presentation (code exchange)</option>
-              <option value="wallet_initiated_hybrid_presentation">Wallet-initiated presentation (code exchange)</option>
+              <option v-for="[value, label] in sessionFlows" :key="value" :value="value">{{ label }}</option>
             </select>
           </div>
-          <template v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['authorization_code', 'hybrid_code_id_token', 'verifier_initiated_hybrid_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)">
+          <template v-if="serverSessionEnabled">
             <div class="field" :class="{ 'error': upstream.errors?.oauth_session_client_id }">
-              <label>OAuth client ID</label>
-              <input type="text" v-model="upstream.oauth_session_client_id" required />
+              <label for="upstream-oauth-client">OAuth client</label>
+              <select id="upstream-oauth-client" v-model="upstream.oauth_session_client_id" :disabled="loadingClients" required>
+                <option :value="null" disabled>{{ loadingClients ? 'Loading clients…' : 'Select an OAuth client' }}</option>
+                <option v-if="savedClientMissing" :value="upstream.oauth_session_client_id">{{ upstream.oauth_session_client_id }}</option>
+                <option v-for="client in oauthClients" :key="client.id" :value="client.id">{{ client.name || client.id }}</option>
+              </select>
+              <p v-if="clientLoadError">Could not load OAuth clients. <button type="button" class="ui mini button" @click="loadOAuthClients">Retry</button></p>
+              <p v-else-if="oauthClientsLoaded && !oauthClients.length">No clients have the Authorization code grant enabled.</p>
               <p>Enable the Authorization code grant on this client. The gateway uses the client’s PKCE setting. Public clients require PKCE.</p>
             </div>
             <div class="field" :class="{ 'error': upstream.errors?.oauth_session_redirect_uri }">
@@ -100,7 +101,7 @@
               <p>Register this URI on the client. It must route through this upstream on the gateway.</p>
             </div>
           </template>
-          <div class="field" v-if="upstream.authorize && upstream.authorization_type === 'oauth_session' && ['verifiable_presentation', 'wallet_initiated_presentation', 'verifier_initiated_hybrid_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)" :class="{ 'error': upstream.errors?.oauth_session_wallet_uri }">
+          <div class="field" v-if="upstream.authorize && sessionFlows.length && upstream.oauth_session_flow?.includes('presentation')" :class="{ 'error': upstream.errors?.oauth_session_wallet_uri }">
             <label>Wallet URI</label>
             <input type="text" v-model="upstream.oauth_session_wallet_uri" placeholder="https://wallet.example.com/authorize" />
             <p v-if="['wallet_initiated_presentation', 'wallet_initiated_hybrid_presentation'].includes(upstream.oauth_session_flow)">Leave empty to use the issuer’s wallet.</p>
@@ -238,6 +239,20 @@ import GatewayScopesField from '../../components/Forms/GatewayScopesField.vue'
 import FormErrors from '../../components/Forms/FormErrors.vue'
 import TextEditor from '../../components/Forms/TextEditor.vue'
 
+const sessionFlowsByType = {
+  oauth_session: [
+    ['implicit', 'Implicit grant'],
+    ['verifiable_presentation', 'Verifiable presentation'],
+    ['wallet_initiated_presentation', 'Wallet-initiated presentation']
+  ],
+  oauth_server_session: [
+    ['authorization_code', 'Authorization code grant'],
+    ['hybrid_code_id_token', 'OpenID Connect hybrid (code + ID token)'],
+    ['verifier_initiated_hybrid_presentation', 'Verifier-initiated hybrid presentation (code + ID token)'],
+    ['wallet_initiated_hybrid_presentation', 'Wallet-initiated hybrid presentation (code + ID token)']
+  ]
+}
+
 export default {
   name: 'upstream-form',
   props: ['upstream', 'action'],
@@ -251,6 +266,10 @@ export default {
     return {
       activeTab: 'general-configuration',
       nodeNames: [],
+      oauthClients: [],
+      oauthClientsLoaded: false,
+      loadingClients: false,
+      clientLoadError: false,
       forwardedTokenSignatureAlgorithms: Upstream.forwardedTokenSignatureAlgorithms,
       rateLimitTimeUnits: Upstream.rateLimitTimeUnits
     }
@@ -259,6 +278,16 @@ export default {
     Upstream.nodeList().then(nodes => this.nodeNames = nodes)
   },
   computed: {
+    serverSessionEnabled () {
+      return this.upstream.authorize && this.upstream.authorization_type === 'oauth_server_session'
+    },
+    savedClientMissing () {
+      const id = this.upstream.oauth_session_client_id
+      return id && !this.oauthClients.some(client => client.id === id)
+    },
+    sessionFlows () {
+      return sessionFlowsByType[this.upstream.authorization_type] ?? []
+    },
     availableNodeNames () {
       return Array.from(new Set([this.upstream.node_name, ...this.nodeNames]))
         .filter((name) => name && name !== 'global')
@@ -271,6 +300,24 @@ export default {
     }
   },
   methods: {
+    async loadOAuthClients () {
+      this.loadingClients = true
+      this.clientLoadError = false
+      try {
+        this.oauthClients = await Upstream.oauthClients()
+        this.oauthClientsLoaded = true
+      } catch {
+        this.clientLoadError = true
+      } finally {
+        this.loadingClients = false
+      }
+    },
+    setAuthorizationType (type) {
+      this.upstream.authorization_type = type
+      if (this.sessionFlows.length && !this.sessionFlows.some(([value]) => value === this.upstream.oauth_session_flow)) {
+        this.upstream.oauth_session_flow = type === 'oauth_server_session' ? 'authorization_code' : 'verifiable_presentation'
+      }
+    },
     submit () {
       this.$emit('submit')
     },
@@ -320,6 +367,12 @@ export default {
     }
   },
   watch: {
+    serverSessionEnabled: {
+      immediate: true,
+      handler (enabled) {
+        if (enabled && !this.oauthClientsLoaded && !this.loadingClients) this.loadOAuthClients()
+      }
+    },
     'upstream.errors': {
       deep: true,
       handler (errors) {

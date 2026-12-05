@@ -242,6 +242,10 @@ Upstream.all = function () {
   })
 }
 
+Upstream.oauthClients = function () {
+  return this.api().get('/oauth-clients').then(({ data }) => data.data)
+}
+
 Upstream.get = function (id) {
   return this.api().get(`/${id}`).then(({ data }) => {
     return new Upstream(data.data)

@@ -769,7 +769,7 @@ defmodule BorutaGateway.RequestsIntegrationTest do
               port: port,
               uris: ["/code-flow"],
               authorize: true,
-              authorization_type: "oauth_session",
+              authorization_type: "oauth_server_session",
               oauth_session_flow: @callback_flow,
               oauth_session_client_id: client.id,
               oauth_session_redirect_uri: redirect_uri,

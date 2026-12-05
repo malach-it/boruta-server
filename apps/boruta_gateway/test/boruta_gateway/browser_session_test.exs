@@ -208,7 +208,7 @@ defmodule BorutaGateway.BrowserSessionTest do
       upstream = %Upstream{
         id: Ecto.UUID.generate(),
         authorize: true,
-        authorization_type: "oauth_session",
+        authorization_type: "oauth_server_session",
         oauth_session_flow: @hybrid_presentation_flow,
         oauth_session_client_id: exchange_client.id,
         oauth_session_redirect_uri: redirect_uri,
@@ -233,6 +233,7 @@ defmodule BorutaGateway.BrowserSessionTest do
       assert session.client_id == exchange_client.id
       assert session.presentation_client_id == presentation_client.id
       assert session.relying_party_redirect_uri == redirect_uri
+      assert session.response_mode == "fragment"
       assert session.nonce == params["nonce"]
       assert is_binary(session.code_verifier)
 
@@ -246,7 +247,7 @@ defmodule BorutaGateway.BrowserSessionTest do
                  state: session.state,
                  nonce: nonce,
                  scope: "employee",
-                 response_type: "code",
+                 response_type: "code id_token",
                  code_challenge:
                    Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false),
                  code_challenge_method: "S256",
@@ -256,11 +257,22 @@ defmodule BorutaGateway.BrowserSessionTest do
 
       query = URI.encode_query(%{code: code.value, state: session.state})
 
+      bridge =
+        "GET /private/callback HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{cookie}\r\n"
+
+      assert {:browser_response, "HTTP/1.1 200" <> page} =
+               Authorization.authorize(bridge, "GET", upstream, "https")
+
+      assert page =~ ~s(src="/__implicit/hybrid-callback.js")
+
       callback =
-        "GET /private/callback?#{query} HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{cookie}\r\n"
+        "/private/callback?#{query} HTTP/1.1\r\nHost: example.com\r\nCookie: boruta_gateway_session=#{cookie}\r\n"
+
+      assert {:browser_response, "HTTP/1.1 405" <> _} =
+               Authorization.authorize("GET " <> callback, "GET", upstream, "https")
 
       assert {:ok, {:oauth_code_callback, "/private?view=full", ^verifier, ^nonce}} =
-               Authorization.authorize(callback, "GET", upstream, "https")
+               Authorization.authorize("POST " <> callback, "POST", upstream, "https")
     end
   end
 

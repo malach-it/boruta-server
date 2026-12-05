@@ -18,6 +18,11 @@ defmodule BorutaGateway.Upstreams.Upstream do
 
   use Ecto.Schema
   import Ecto.Changeset
+  alias BorutaAuth.GatewaySession
+
+  @code_flows GatewaySession.code_flows()
+  @cookie_flows ["implicit", "verifiable_presentation", "wallet_initiated_presentation"]
+  @authorization_types ["oauth_bearer", "oauth_session", "oauth_server_session", "http_basic"]
 
   import Boruta.Config,
     only: [
@@ -100,6 +105,15 @@ defmodule BorutaGateway.Upstreams.Upstream do
     Map.get(required_scopes, method, default_scopes)
   end
 
+  def authorization_type(%__MODULE__{authorization_type: type, oauth_session_flow: flow}) do
+    normalize_authorization_type(type, flow)
+  end
+
+  defp normalize_authorization_type("oauth_session", flow) when flow in @code_flows,
+    do: "oauth_server_session"
+
+  defp normalize_authorization_type(type, _flow), do: type
+
   @doc false
   def changeset(upstream, attrs) do
     upstream
@@ -136,17 +150,10 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> cast(attrs, [:forbidden_response, :unauthorized_response], empty_values: [])
     |> validate_required([:scheme, :host, :port])
     |> validate_inclusion(:scheme, ["http", "https"])
-    |> validate_inclusion(:authorization_type, ["oauth_bearer", "oauth_session", "http_basic"])
+    |> validate_inclusion(:authorization_type, @authorization_types)
     |> validate_required([:oauth_session_flow])
-    |> validate_inclusion(:oauth_session_flow, [
-      "implicit",
-      "authorization_code",
-      "hybrid_code_id_token",
-      "verifier_initiated_hybrid_presentation",
-      "wallet_initiated_hybrid_presentation",
-      "verifiable_presentation",
-      "wallet_initiated_presentation"
-    ])
+    |> normalize_session_authorization_type()
+    |> validate_session_flow()
     |> validate_oauth_code_session()
     |> validate_change(:oauth_session_wallet_uri, fn field, uri ->
       case Boruta.Oauth.Authorization.Resource.validate(uri) do
@@ -168,6 +175,27 @@ defmodule BorutaGateway.Upstreams.Upstream do
     |> maybe_generate_key_pair()
     |> validate_uris()
     |> validate_required_scopes_format()
+  end
+
+  defp normalize_session_authorization_type(changeset) do
+    type = get_field(changeset, :authorization_type)
+    flow = get_field(changeset, :oauth_session_flow)
+    put_change(changeset, :authorization_type, normalize_authorization_type(type, flow))
+  end
+
+  defp validate_session_flow(changeset) do
+    flows =
+      case get_field(changeset, :authorization_type) do
+        "oauth_server_session" -> @code_flows
+        "oauth_session" -> @cookie_flows
+        _ -> @cookie_flows ++ @code_flows
+      end
+
+    if get_field(changeset, :oauth_session_flow) in flows do
+      changeset
+    else
+      add_error(changeset, :oauth_session_flow, "is invalid for this authorization type")
+    end
   end
 
   defp validate_oauth_code_session(changeset) do
@@ -194,13 +222,7 @@ defmodule BorutaGateway.Upstreams.Upstream do
         end
       end)
 
-    if get_field(changeset, :authorization_type) == "oauth_session" &&
-         get_field(changeset, :oauth_session_flow) in [
-           "authorization_code",
-           "hybrid_code_id_token",
-           "verifier_initiated_hybrid_presentation",
-           "wallet_initiated_hybrid_presentation"
-         ] do
+    if get_field(changeset, :authorization_type) == "oauth_server_session" do
       validate_required(changeset, [:oauth_session_client_id, :oauth_session_redirect_uri])
     else
       changeset

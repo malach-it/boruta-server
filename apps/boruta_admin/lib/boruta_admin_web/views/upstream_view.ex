@@ -1,6 +1,7 @@
 defmodule BorutaAdminWeb.UpstreamView do
   use BorutaAdminWeb, :view
   alias BorutaAdminWeb.UpstreamView
+  alias BorutaGateway.Upstreams.Upstream
 
   def render("index.json", %{upstreams: upstreams}) do
     data =
@@ -31,7 +32,7 @@ defmodule BorutaAdminWeb.UpstreamView do
       uris: upstream.uris,
       strip_uri: upstream.strip_uri,
       authorize: upstream.authorize,
-      authorization_type: upstream.authorization_type,
+      authorization_type: Upstream.authorization_type(upstream),
       oauth_session_flow: upstream.oauth_session_flow,
       oauth_session_wallet_uri: upstream.oauth_session_wallet_uri,
       oauth_session_client_id: upstream.oauth_session_client_id,

@@ -126,7 +126,7 @@ defmodule BorutaGateway.UpstreamsTest do
     end
 
     test "rejects unsupported and null OAuth session flows" do
-      for flow <- ["authorization_code", nil] do
+      for flow <- ["unsupported", nil] do
         assert {:error, changeset} =
                  Upstreams.create_upstream(Map.put(@valid_attrs, :oauth_session_flow, flow))
 
