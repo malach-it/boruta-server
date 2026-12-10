@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-10
+
 - Note wallet id_token format changed. This release may invalidate current machine users, preventing them to authenticate. You may migrate current wallet machine users metadata according to the update of the presented metadata policies.
 
 ### Changed

@@ -4,7 +4,7 @@ defmodule BorutaWeb.MixProject do
   def project do
     [
       app: :boruta_web,
-      version: "0.14.0",
+      version: "0.14.1",
       build_path: "../../_build",
       deps_path: "../../deps",
       lockfile: "../../mix.lock",
