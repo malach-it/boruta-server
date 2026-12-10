@@ -28,6 +28,11 @@
 - [identity] oversized session cookies are cleaned at preauthorization success, removing stale MFA and preauthorization entries before dropping other client sessions; requests that still exceed the cookie limit clear the session and return a bad request response
 - [gateway] service registry record updates distributed and centralized storage separation. Erlang distribution disconnected nodes still appear according to routing abilities.
 
+### Security
+
+- [auth] update the Boruta dependency to enforce token types in cached lookups for authorization codes, access tokens, and agent tokens
+- [ssi] verify JWT credential signatures in verifiable presentations against registered client signing keys
+
 ## [0.14.0] - 2026-10-28
 
 ### Added
