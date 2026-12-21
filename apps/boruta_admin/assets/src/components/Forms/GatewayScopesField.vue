@@ -5,6 +5,7 @@
         <div class="four wide field">
           <label>Method</label>
           <select type="text" v-model="authorizedScope.method">
+            <option :value="undefined" disabled>Select a method</option>
             <option :value="method" v-for="method in methods" :key="method">{{ method }}</option>
           </select>
         </div>
@@ -12,6 +13,7 @@
           <label>Scope</label>
           <div class="ui scope right icon input">
             <select type="text" v-model="authorizedScope.model" class="authorized-scopes-select">
+              <option :value="undefined" disabled>Select a scope</option>
               <option :value="scope" v-for="scope in scopeOptions(authorizedScope.model)" :key="scope.id">{{ scope.name }}</option>
             </select>
             <i v-on:click="deleteScope(authorizedScope)" class="close icon"></i>

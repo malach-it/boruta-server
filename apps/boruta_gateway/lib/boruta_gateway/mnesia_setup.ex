@@ -27,6 +27,7 @@ defmodule BorutaGateway.MnesiaSetup do
 
     {:ok, _, _} =
       Migrator.with_repo(Repo, fn repo ->
+        migrate_upstream_oauth_code_settings()
         Migrator.run(repo, migrations, sync: true)
       end)
 
@@ -37,6 +38,25 @@ defmodule BorutaGateway.MnesiaSetup do
 
   def with_repo(fun) do
     Migrator.with_repo(Repo, fun)
+  end
+
+  defp migrate_upstream_oauth_code_settings do
+    %{table: table, attributes: attributes} = Source.new(%{schema: Upstream})
+    old_attributes = attributes -- [:oauth_session_client_id, :oauth_session_redirect_uri]
+
+    if table in :mnesia.system_info(:tables) and
+         :mnesia.table_info(table, :attributes) == old_attributes do
+      {:atomic, :ok} =
+        :mnesia.transform_table(
+          table,
+          fn record ->
+            [name | old_values] = Tuple.to_list(record)
+            fields = Map.new(Enum.zip(old_attributes, old_values))
+            List.to_tuple([name | Enum.map(attributes, &Map.get(fields, &1))])
+          end,
+          attributes
+        )
+    end
   end
 
   defp check_table_shape!(schema) do

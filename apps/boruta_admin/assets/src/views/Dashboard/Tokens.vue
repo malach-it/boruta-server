@@ -30,6 +30,7 @@
                 <div class="field">
                   <label>Client</label>
                   <select v-model="clientId" @change="search()" :disabled="pending">
+                    <option :value="undefined" disabled>Select a client</option>
                     <option value="">All clients</option>
                     <option :value="client.id" v-for="client in clients" :key="client.id">
                       {{ client.name || client.id }}
@@ -39,6 +40,7 @@
                 <div class="field">
                   <label>Type</label>
                   <select v-model="type" @change="search()" :disabled="pending">
+                    <option :value="undefined" disabled>Select a token type</option>
                     <option value="">All types</option>
                     <option :value="tokenType" v-for="tokenType in tokenTypes" :key="tokenType">
                       {{ tokenType }}
@@ -48,6 +50,7 @@
                 <div class="field">
                   <label>Scope</label>
                   <select v-model="scope" @change="search()" :disabled="pending">
+                    <option :value="undefined" disabled>Select a scope</option>
                     <option value="">All scopes</option>
                     <option :value="tokenScope" v-for="tokenScope in tokenScopes" :key="tokenScope">
                       {{ tokenScope }}

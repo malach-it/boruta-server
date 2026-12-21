@@ -12,6 +12,7 @@
         <div class="field" v-if="!user.isPersisted" :class="{ 'error': user.errors?.backend }">
           <label>Backend</label>
           <select v-model="user.backend_id">
+            <option :value="undefined" disabled>Select a backend</option>
             <option :value="backend.id" v-for="backend in backends" :key="backend.id">{{ backend.name }}</option>
           </select>
         </div>
@@ -56,6 +57,7 @@
                 <div class="field" :class="{ 'error': user.errors?.metadata }">
                   <label>Verifiable credential status</label>
                   <select v-model="user.metadata[field.attribute_name].status">
+                    <option :value="undefined" disabled>Select a credential status</option>
                     <option value="valid">valid</option>
                     <option value="suspended">suspended</option>
                     <option value="revoked">revoked</option>

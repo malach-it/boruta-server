@@ -167,6 +167,7 @@
           <i class="paint brush icon" aria-hidden="true"></i>
           <span class="visually-hidden">Administration theme</span>
           <select v-model="currentTheme" @change="changeTheme(currentTheme)" aria-label="Administration theme">
+            <option :value="undefined" disabled>Select a theme</option>
             <option v-for="theme in themes" :key="theme.id" :value="theme.id">{{ theme.name }}</option>
           </select>
         </label>

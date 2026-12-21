@@ -1,6 +1,8 @@
 defmodule BorutaAdminWeb.UpstreamController do
   use BorutaAdminWeb, :controller
 
+  import Ecto.Query, only: [from: 2]
+
   import BorutaAdminWeb.Authorization,
     only: [
       authorize: 2
@@ -26,6 +28,18 @@ defmodule BorutaAdminWeb.UpstreamController do
       |> Enum.uniq()
 
     render(conn, "node_list.json", nodes: nodes)
+  end
+
+  def oauth_clients(conn, _params) do
+    clients =
+      from(client in Boruta.Ecto.Client,
+        where: "authorization_code" in client.supported_grant_types,
+        order_by: [asc: client.name, asc: client.id],
+        select: %{id: client.id, name: client.name}
+      )
+      |> BorutaAuth.Repo.all()
+
+    json(conn, %{data: clients})
   end
 
   def show(conn, %{"id" => id}) do

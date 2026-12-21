@@ -62,6 +62,7 @@
         <div class="field" :class="{ 'error': client.errors?.response_mode }">
           <label>Response mode</label>
           <select v-model="client.response_mode">
+            <option :value="undefined" disabled>Select a response mode</option>
             <option value="post">post</option>
             <option value="direct_post">direct_post</option>
           </select>
@@ -110,6 +111,7 @@
         <h3>Signatures adapter</h3>
         <div class="field" :class="{ 'error': client.errors?.signatures_adapter }">
           <select v-model="client.signatures_adapter">
+            <option :value="undefined" disabled>Select a signatures adapter</option>
             <option v-for="adapter in signaturesAdapters" :value="adapter">{{ adapter }}</option>
           </select>
         </div>
@@ -121,6 +123,7 @@
           <h4>Key type</h4>
           <div class="field" :class="{ 'error': client.errors?.key_pair_type }">
             <select v-model="client.key_pair_type.type" @change="keyPairTypeChanged = true">
+              <option :value="undefined" disabled>Select a key type</option>
               <option value="universal">
                 universal
               </option>
@@ -129,6 +132,7 @@
           <div class="field">
             <label>method</label>
             <select>
+              <option :value="undefined" disabled>Select a key method</option>
               <option value="key">key</option>
             </select>
           </div>
@@ -147,6 +151,7 @@
           <h4>Key type</h4>
           <div class="field" :class="{ 'error': client.errors?.key_pair_type }">
             <select v-model="client.key_pair_type.type" @change="keyPairTypeChanged = true">
+              <option :value="undefined" disabled>Select a key type</option>
               <option v-for="keyPairType in Object.keys(keyPairTypes)" :value="keyPairType" :key="keyPairType">
                 {{ keyPairType }}
               </option>
@@ -155,6 +160,7 @@
           <div v-for="(value, param) in keyPairTypes[client.key_pair_type.type]" class="field" :class="{ 'error': client.errors?.key_pair_type }">
             <label>{{ param }}</label>
             <select v-if="value instanceof Array" v-model="client.key_pair_type[param]">
+              <option :value="undefined" disabled>{{ param }}</option>
               <option v-for="option in value" :value="option" :key="option">
                 {{ option }}
               </option>
@@ -164,6 +170,7 @@
           <h4>Key management</h4>
           <div class="field">
             <select v-model="client.key_pair_id">
+              <option :value="undefined" disabled>Select a key pair</option>
               <option :value="null">Custom key pair</option>
               <option v-for="keyPair in keyPairs" :value="keyPair.id" :key="keyPair.id">
                 {{ keyPair.id }}

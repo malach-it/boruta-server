@@ -11,11 +11,13 @@ defmodule BorutaWeb.Oauth.TokenController do
   alias Boruta.Oauth.TokenResponse
   alias Boruta.Openid
   alias Boruta.Openid.DirectPostResponse
+  alias BorutaAuth.GatewaySession
   alias BorutaIdentity.Accounts.Machine
   alias BorutaIdentity.Accounts.Sessions
   alias BorutaIdentity.IdentityProviders.Backend
   alias BorutaIdentityWeb.Authenticable
   alias BorutaWeb.OauthView
+  alias BorutaWeb.PresentationAuthorization.Hybrid
   alias BorutaWeb.PresentationServer
 
   def token(%Plug.Conn{} = conn, _params) do
@@ -24,6 +26,20 @@ defmodule BorutaWeb.Oauth.TokenController do
 
   @impl Boruta.Oauth.TokenApplication
   def token_success(conn, %TokenResponse{} = response) do
+    case Hybrid.exchange_claims(conn.secret_key_base, response) do
+      {:ok, response} ->
+        render_token_response(conn, response)
+
+      {:error, :invalid_presentation_claims} ->
+        token_error(put_resp_header(conn, "cache-control", "no-store"), %Error{
+          status: :internal_server_error,
+          error: :server_error,
+          error_description: "Could not issue the presentation ID token."
+        })
+    end
+  end
+
+  defp render_token_response(conn, response) do
     # TODO get grant_type from response
     :telemetry.execute(
       [:authorization, :token, :success],
@@ -145,6 +161,16 @@ defmodule BorutaWeb.Oauth.TokenController do
           %{callback_uri | host: callback_uri.host || "", query: query}
           |> URI.to_string()
 
+        if GatewaySession.wallet_presentation_state?(response.code.state) do
+          PresentationServer.wallet_completed(
+            response.code.previous_code,
+            response.code.value,
+            response.id_token
+          )
+        else
+          PresentationServer.authenticated(response.code.value, callback_uri, response.id_token)
+        end
+
         redirect(conn, external: callback_uri)
 
       response_types ->
@@ -152,7 +178,7 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => response.code.scope,
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
           "redirect_uri" => response.redirect_uri
@@ -160,7 +186,7 @@ defmodule BorutaWeb.Oauth.TokenController do
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
 
-        PresentationServer.authenticated(response.code.value, redirect_uri)
+        PresentationServer.authenticated(response.code.value, redirect_uri, response.id_token)
         redirect(conn, external: redirect_uri)
     end
   end
@@ -177,10 +203,12 @@ defmodule BorutaWeb.Oauth.TokenController do
       "client_id" => kid,
       "response_type" => response.code.response_type,
       "client_metadata" => "{}",
-      "scope" => response.code.requested_scope,
+      "scope" => next_authorize_scope(response.code, String.split(response.code.response_type)),
       "state" => response.code.state,
       "code" => response.code.value,
-      "redirect_uri" => response.redirect_uri
+      "redirect_uri" => response.redirect_uri,
+      "presentation_definition" =>
+        encode_presentation_definition(response.code.presentation_definition)
     }
 
     redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
@@ -239,18 +267,41 @@ defmodule BorutaWeb.Oauth.TokenController do
           "client_id" => kid,
           "response_type" => Enum.join(response_types, " "),
           "client_metadata" => "{}",
-          "scope" => response.code.scope,
+          "scope" => next_authorize_scope(response.code, response_types),
           "state" => response.code.state,
           "code" => response.code.value,
-          "redirect_uri" => response.redirect_uri
+          "redirect_uri" => response.redirect_uri,
+          "presentation_definition" =>
+            encode_presentation_definition(response.code.presentation_definition)
         }
 
         redirect_uri = issuer() <> Routes.authorize_path(conn, :authorize, params)
 
-        PresentationServer.authenticated(response.code.value, redirect_uri, machine)
+        unless GatewaySession.wallet_presentation_state?(response.code.state) do
+          PresentationServer.authenticated(response.code.value, redirect_uri, machine)
+        end
+
         redirect(conn, external: redirect_uri)
     end
   end
+
+  defp encode_presentation_definition(nil), do: nil
+
+  defp encode_presentation_definition(presentation_definition)
+       when is_binary(presentation_definition),
+       do: presentation_definition
+
+  defp encode_presentation_definition(presentation_definition),
+    do: Jason.encode!(presentation_definition)
+
+  defp next_authorize_scope(%{scope: scope, requested_scope: requested_scope}, ["vp_token" | _]) do
+    [scope, requested_scope]
+    |> Enum.flat_map(&Boruta.Oauth.Scope.split/1)
+    |> Enum.uniq()
+    |> Enum.join(" ")
+  end
+
+  defp next_authorize_scope(%{scope: scope}, _response_types), do: scope
 
   defp emit_direct_post_success(%DirectPostResponse{code: code}) do
     :telemetry.execute(

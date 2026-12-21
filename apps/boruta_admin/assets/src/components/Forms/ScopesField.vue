@@ -3,6 +3,7 @@
     <div v-for="(authorizedScope, index) in currentScopes" class="field" :key="index">
       <div class="ui right icon input">
         <select type="text" v-model="authorizedScope.model" class="authorized-scopes-select">
+          <option :value="undefined" disabled>Select a scope</option>
           <option :value="scope" v-for="scope in scopeOptions(authorizedScope.model)" :key="scope.id">{{ scope.name }}</option>
         </select>
         <i v-on:click="deleteScope(authorizedScope)" class="close icon"></i>

@@ -35,6 +35,27 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
     {:ok, conn: put_req_header(conn, "accept", "application/json")}
   end
 
+  @tag authorized: ["upstreams:manage:all"]
+  test "lists OAuth client names and IDs for the upstream form", %{conn: conn} do
+    {:ok, eligible} =
+      Boruta.Ecto.Admin.create_client(%{
+        name: "Code client",
+        supported_grant_types: ["authorization_code"]
+      })
+
+    {:ok, other} =
+      Boruta.Ecto.Admin.create_client(%{
+        name: "Machine client",
+        supported_grant_types: ["client_credentials"]
+      })
+
+    response = get(conn, Routes.admin_upstream_path(conn, :oauth_clients))
+    clients = json_response(response, 200)["data"]
+    assert %{"id" => eligible.id, "name" => eligible.name} in clients
+    refute Enum.any?(clients, &(&1["id"] == other.id))
+    assert Enum.all?(clients, &(Enum.sort(Map.keys(&1)) == ["id", "name"]))
+  end
+
   # TODO test sub restriction
   test "returns a 401", %{conn: conn} do
     assert conn
@@ -168,6 +189,7 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
                "id" => _id,
                "virtual_host" => "virtual.host.test",
                "authorization_type" => "http_basic",
+               "oauth_session_flow" => "verifiable_presentation",
                "mtls_enabled" => true,
                "rate_limit_enabled" => true,
                "rate_limit_count" => 20,
@@ -210,6 +232,124 @@ defmodule BorutaAdminWeb.UpstreamControllerTest do
       upstream = fixture(:upstream)
 
       {:ok, conn: conn, upstream: upstream}
+    end
+
+    @tag authorized: ["upstreams:manage:all"]
+    test "saves and reloads the OAuth session flow", %{conn: conn, upstream: upstream} do
+      path = Routes.admin_upstream_path(conn, :update, upstream)
+
+      for flow <- ["implicit", "verifiable_presentation", "wallet_initiated_presentation"] do
+        updated =
+          put(conn, path,
+            upstream: %{authorization_type: "oauth_session", oauth_session_flow: flow}
+          )
+
+        assert %{"oauth_session_flow" => ^flow} = json_response(updated, 200)["data"]
+        shown = get(conn, Routes.admin_upstream_path(conn, :show, upstream))
+        assert %{"oauth_session_flow" => ^flow} = json_response(shown, 200)["data"]
+      end
+
+      invalid = put(conn, path, upstream: %{oauth_session_flow: "invalid"})
+      assert json_response(invalid, 422)["errors"]["oauth_session_flow"]
+    end
+
+    @tag authorized: ["upstreams:manage:all"]
+    test "saves, reloads and clears the session wallet URI", %{conn: conn, upstream: upstream} do
+      path = Routes.admin_upstream_path(conn, :update, upstream)
+      uri = "https://wallet.example.com/authorize"
+      updated = put(conn, path, upstream: %{oauth_session_wallet_uri: uri})
+      assert json_response(updated, 200)["data"]["oauth_session_wallet_uri"] == uri
+      shown = get(conn, Routes.admin_upstream_path(conn, :show, upstream))
+      assert json_response(shown, 200)["data"]["oauth_session_wallet_uri"] == uri
+      cleared = put(conn, path, upstream: %{oauth_session_wallet_uri: ""})
+      assert json_response(cleared, 200)["data"]["oauth_session_wallet_uri"] == nil
+
+      invalid = put(conn, path, upstream: %{oauth_session_wallet_uri: "/relative"})
+      assert json_response(invalid, 422)["errors"]["oauth_session_wallet_uri"]
+    end
+
+    for flow <- [
+          "authorization_code",
+          "hybrid_code_id_token",
+          "verifier_initiated_hybrid_presentation",
+          "wallet_initiated_hybrid_presentation"
+        ] do
+      @upstream_code_flow flow
+      @tag authorized: ["upstreams:manage:all"]
+      test "saves the upstream #{flow} settings", %{conn: conn, upstream: upstream} do
+        path = Routes.admin_upstream_path(conn, :update, upstream)
+        client_id = Ecto.UUID.generate()
+        redirect_uri = "https://gateway.example/app/oauth/callback"
+
+        flow = @upstream_code_flow
+
+        attrs = %{
+          authorization_type: "oauth_server_session",
+          oauth_session_flow: flow,
+          oauth_session_client_id: client_id,
+          oauth_session_redirect_uri: redirect_uri
+        }
+
+        assert %{
+                 "authorization_type" => "oauth_server_session",
+                 "oauth_session_flow" => ^flow,
+                 "oauth_session_client_id" => ^client_id,
+                 "oauth_session_redirect_uri" => ^redirect_uri
+               } = json_response(put(conn, path, upstream: attrs), 200)["data"]
+
+        assert %{"oauth_session_redirect_uri" => ^redirect_uri} =
+                 json_response(get(conn, Routes.admin_upstream_path(conn, :show, upstream)), 200)[
+                   "data"
+                 ]
+      end
+    end
+
+    @tag authorized: ["upstreams:manage:all"]
+    test "groups previously stored code flows under OAuth server session", %{
+      conn: conn,
+      upstream: upstream
+    } do
+      attrs = %{
+        authorization_type: "oauth_session",
+        oauth_session_flow: "authorization_code",
+        oauth_session_client_id: Ecto.UUID.generate(),
+        oauth_session_redirect_uri: "https://gateway.example/app/callback"
+      }
+
+      upstream |> Ecto.Changeset.change(attrs) |> BorutaGateway.Repo.update!()
+      path = Routes.admin_upstream_path(conn, :show, upstream)
+
+      assert %{"authorization_type" => "oauth_server_session"} =
+               json_response(get(conn, path), 200)["data"]
+
+      path = Routes.admin_upstream_path(conn, :update, upstream)
+
+      assert %{"authorization_type" => "oauth_server_session"} =
+               json_response(put(conn, path, upstream: attrs), 200)["data"]
+
+      assert Upstreams.get_upstream!(upstream.id).authorization_type == "oauth_server_session"
+    end
+
+    @tag authorized: ["upstreams:manage:all"]
+    test "requires a code flow, client and redirect for OAuth server sessions", %{
+      conn: conn,
+      upstream: upstream
+    } do
+      path = Routes.admin_upstream_path(conn, :update, upstream)
+      invalid_flow = put(conn, path, upstream: %{authorization_type: "oauth_server_session"})
+      assert json_response(invalid_flow, 422)["errors"]["oauth_session_flow"]
+
+      missing_callback =
+        put(conn, path,
+          upstream: %{
+            authorization_type: "oauth_server_session",
+            oauth_session_flow: "authorization_code"
+          }
+        )
+
+      errors = json_response(missing_callback, 422)["errors"]
+      assert errors["oauth_session_client_id"]
+      assert errors["oauth_session_redirect_uri"]
     end
 
     @tag authorized: ["upstreams:manage:all"]

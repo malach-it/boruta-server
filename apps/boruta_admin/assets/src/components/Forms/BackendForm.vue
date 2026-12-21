@@ -44,6 +44,7 @@
           <div class="field" :class="{ 'error': backend.errors?.type }">
             <label>Type</label>
             <select v-model="backend.type">
+              <option :value="undefined" disabled>Select a backend type</option>
               <option value="Elixir.BorutaIdentity.Accounts.Internal">Internal</option>
               <option value="Elixir.BorutaIdentity.Accounts.Ldap">LDAP</option>
             </select>
@@ -53,6 +54,7 @@
             <div class="field" :class="{ 'error': backend.errors?.password_hashing_alg }">
               <label>Password hashing algorithm</label>
               <select v-model="backend.password_hashing_alg" @change="onAlgorithmChange">
+                <option :value="undefined" disabled>Select a password hashing algorithm</option>
                 <option :value="alg.name" v-for="alg in passwordHashingAlgorithms" :key="alg">{{ alg.label }}</option>
               </select>
             </div>
@@ -128,6 +130,7 @@
           <div class="field" :class="{ 'error': backend.errors?.smtp_tls }">
             <label>TLS</label>
             <select v-model="backend.smtp_tls">
+              <option :value="undefined" disabled>Select a TLS setting</option>
               <option value="always">Always</option>
               <option value="never">Never</option>
               <option value="if_available">If available</option>
@@ -249,6 +252,7 @@
             <div class="field" :class="{ 'error': backend.errors?.verifiable_credentials }">
               <label>Version</label>
               <select v-model="credential.version">
+                <option :value="undefined" disabled>Select a credential version</option>
                 <option value="11">11</option>
                 <option value="13">13</option>
               </select>
@@ -256,6 +260,7 @@
             <div class="field" :class="{ 'error': backend.errors?.verifiable_credentials }">
               <label>Format</label>
               <select v-model="credential.format">
+                <option :value="undefined" disabled>Select a credential format</option>
                 <option value="jwt_vc_json">jwt_vc_json</option>
                 <option value="jwt_vc">jwt_vc</option>
                 <option value="vc+sd-jwt">vc+sd-jwt</option>

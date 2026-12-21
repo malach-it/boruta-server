@@ -19,6 +19,10 @@ const defaults = {
   uris: [],
   required_scopes: [],
   authorization_type: 'oauth_bearer',
+  oauth_session_flow: 'verifiable_presentation',
+  oauth_session_wallet_uri: null,
+  oauth_session_client_id: null,
+  oauth_session_redirect_uri: null,
   forward_basic_auth_token: false,
   error_content_type: 'application/json',
   forbidden_response: defaultForbiddenResponse,
@@ -62,6 +66,10 @@ const assign = {
   authorize: function ({ authorize }) { this.authorize = authorize },
   forward_basic_auth_token: function ({ forward_basic_auth_token }) { this.forward_basic_auth_token = forward_basic_auth_token },
   authorization_type: function ({ authorization_type }) { this.authorization_type = authorization_type },
+  oauth_session_flow: function ({ oauth_session_flow }) { this.oauth_session_flow = oauth_session_flow },
+  oauth_session_wallet_uri: function ({ oauth_session_wallet_uri }) { this.oauth_session_wallet_uri = oauth_session_wallet_uri },
+  oauth_session_client_id: function ({ oauth_session_client_id }) { this.oauth_session_client_id = oauth_session_client_id },
+  oauth_session_redirect_uri: function ({ oauth_session_redirect_uri }) { this.oauth_session_redirect_uri = oauth_session_redirect_uri },
   required_scopes: function ({ required_scopes }) {
     this.required_scopes = Object.keys(required_scopes).flatMap((method) => {
       return required_scopes[method].map(name => ({ model: new Scope({ name }), method: method }))
@@ -140,6 +148,10 @@ class Upstream {
       strip_uri,
       authorize,
       authorization_type,
+      oauth_session_flow,
+      oauth_session_wallet_uri,
+      oauth_session_client_id,
+      oauth_session_redirect_uri,
       forward_basic_auth_token,
       required_scopes,
       error_content_type,
@@ -176,6 +188,10 @@ class Upstream {
       strip_uri,
       authorize,
       authorization_type,
+      oauth_session_flow,
+      oauth_session_wallet_uri,
+      oauth_session_client_id,
+      oauth_session_redirect_uri,
       forward_basic_auth_token,
       error_content_type,
       forbidden_response,
@@ -224,6 +240,10 @@ Upstream.all = function () {
 
     return result
   })
+}
+
+Upstream.oauthClients = function () {
+  return this.api().get('/oauth-clients').then(({ data }) => data.data)
 }
 
 Upstream.get = function (id) {

@@ -135,6 +135,8 @@ defmodule BorutaIdentity.ResourceOwners do
   def authorized_scopes(_), do: []
 
   @impl Boruta.Oauth.ResourceOwners
+  def claims(%ResourceOwner{sub: "did:" <> _key}, _scope), do: %{}
+
   def claims(%ResourceOwner{sub: sub}, scope) do
     case Accounts.get_user(sub) do
       %User{} = user ->

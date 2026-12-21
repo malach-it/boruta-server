@@ -2,6 +2,7 @@
   <div class="field">
     <label>identity provider</label>
     <select v-model="currentIdentityProviderId">
+      <option :value="undefined" disabled>Select an identity provider</option>
       <option v-for="identityProviderOption in identityProviders" :value="identityProviderOption.id" :key="identityProviderOption.id" :selected="identityProviderOption.id == currentIdentityProviderId">
         {{ identityProviderOption.name }}
       </option>
